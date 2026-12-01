@@ -784,7 +784,7 @@ async function fetchPayrollIncomeInRange(startTime?: number, endTime?: number): 
     return Number((row as { total: number }).total) || 0;
 }
 
-async function createRecord(record: Record): Promise<number> {
+export async function createRecord(record: Record): Promise<number> {
     const { date, type, subCategory, category, amount, remark } = record;
     const dateObj = new Date(date);
     dateObj.setHours(0, 0, 0, 0);

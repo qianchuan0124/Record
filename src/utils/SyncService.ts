@@ -7,7 +7,7 @@ import { IpcType } from '@/models/IpcResponse'
 import L10n from "@/configs/L10n.json";
 import { logInfo, logError } from "./Log";
 
-var server: http.Server
+let server: http.Server
 
 export function openServer(win: BrowserWindow): Promise<string> {
     // 防止重复开启
@@ -52,14 +52,14 @@ export function openServer(win: BrowserWindow): Promise<string> {
                 const page = parseInt(query.page as string) || 1
                 const limit = parseInt(query.limit as string) || 10
                 const offset = (page - 1) * limit
-                let totalRecords = await getRecordsCount()
-                let records = await getRecordsByLimit(limit, offset)
+                const totalRecords = await getRecordsCount()
+                const records = await getRecordsByLimit(limit, offset)
                 const context = {
                     totalRecords: totalRecords,
                     currentCount: records.length,
                     records: records
                 }
-                let response = JSON.stringify(context)
+                const response = JSON.stringify(context)
                 res.end(response)
             } catch (error) {
                 if (error instanceof Error) {

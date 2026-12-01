@@ -3,6 +3,7 @@
     <el-container>
       <el-main>
         <Home></Home>
+        <PendingBills />
       </el-main>
     </el-container>
   </div>
@@ -11,6 +12,7 @@
 <script lang="ts" setup>
 import { onBeforeUnmount, onMounted } from "vue";
 import Home from "./components/MainHome.vue";
+import PendingBills from "./components/pending/PendingBills.vue";
 import Color from "@/configs/Color.json";
 
 // 记录当前的输入方式：文本输入在鼠标点击和键盘 Tab 下需要不同的焦点反馈

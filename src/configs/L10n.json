@@ -297,5 +297,6 @@
   "manual_tax_base": "累计口径",
   "manual_tax_base_tip": "按工资条/文档的累计数手动计算",
   "prior_taxable": "上月累计所得",
-  "prior_paid_tax": "上月已缴税"
+  "prior_paid_tax": "上月已缴税",
+  "pending_added": "已加入账单"
 }

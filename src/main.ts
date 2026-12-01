@@ -22,8 +22,16 @@ const debounce = (fn: any, delay: any) => {
 const _ResizeObserver = window.ResizeObserver;
 window.ResizeObserver = class ResizeObserver extends _ResizeObserver {
     constructor(callback: any) {
-        callback = debounce(callback, 200);
-        super(callback);
+        // 组件卸载后，Element Plus 仍可能执行延迟的 ResizeObserver 回调，
+        // 此时内部 ref 已为 null；过滤掉已全部脱离文档的观察批次。
+        const guarded = (entries: any[], observer: any) => {
+            const liveEntries = entries.filter((entry) => entry.target.isConnected);
+            if (liveEntries.length === 0) {
+                return;
+            }
+            callback(liveEntries, observer);
+        };
+        super(debounce(guarded, 200));
     }
 }
 

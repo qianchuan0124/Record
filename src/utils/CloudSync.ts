@@ -44,6 +44,24 @@ const SNAPSHOT_NAME_RE = /^record_(\d{8}_\d{6})_([0-9a-f]{4})(?:_(auto|manual))?
 
 type SnapshotMode = "manual" | "auto";
 
+const syncCompletedListeners = new Set<() => void>();
+
+/** 云同步/移动端恢复/切换同步目录完成后触发，供待确认账单等旁路模块立即重新检查 */
+export function onCloudSyncCompleted(listener: () => void): () => void {
+    syncCompletedListeners.add(listener);
+    return () => syncCompletedListeners.delete(listener);
+}
+
+function notifyCloudSyncCompleted() {
+    for (const listener of syncCompletedListeners) {
+        try {
+            listener();
+        } catch (error) {
+            logError("cloud sync completed listener failed:" + error);
+        }
+    }
+}
+
 export class CloudSyncError extends Error { }
 
 interface CloudSyncSettings {
@@ -209,6 +227,14 @@ function baseDir(): string {
     }
     const detected = detectedDirs();
     return detected.length > 0 ? detected[0].dir : "";
+}
+
+export function cloudSyncFolder(create = false): string {
+    return syncFolder(create);
+}
+
+export function cloudSyncRoot(): string {
+    return baseDir();
 }
 
 function syncFolder(create = false): string {
@@ -928,6 +954,7 @@ export function importMobileBackup(file: string): Promise<any> {
         const localBackup = await backupLocalBeforeRestore();
         const result = await importMobileBackupData(payload);
         logInfo("mobile backup restored: " + target);
+        notifyCloudSyncCompleted();
         return { ...result, local_backup: localBackup };
     });
 }
@@ -1149,6 +1176,7 @@ async function restoreSnapshotInternal(snapshot: string, auto = false): Promise<
     });
     logInfo(`cloud snapshot restored: ${snapshot}, records: ${recordCount}, auto: ${auto}`);
     broadcast({ type: "restore", status: "success", snapshot, auto, category_restored: categoryRestored });
+    notifyCloudSyncCompleted();
     return {
         snapshot,
         record_count: recordCount,
@@ -1236,6 +1264,7 @@ export async function chooseSyncDir(): Promise<CloudSyncStatus> {
         lastState: "",
         lastTime: "",
     });
+    notifyCloudSyncCompleted();
     return cloudSyncStatus();
 }
 

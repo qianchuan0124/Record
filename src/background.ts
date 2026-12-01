@@ -12,6 +12,7 @@ import { logError, logInfo, logListener } from './utils/Log'
 import { autoUpdateApp } from './utils/AutoUpdater'
 import { settingListener } from './utils/SettingCenter'
 import { cloudSyncListeners } from './utils/CloudSync'
+import { pendingBillsListeners } from './utils/PendingBills'
 
 // Scheme must be registered before the app is ready
 protocol.registerSchemesAsPrivileged([
@@ -67,6 +68,7 @@ async function createWindow() {
 
   // 云同步的 IPC 需要在页面加载前注册，否则设置页首次调用状态会拿不到 handler
   cloudSyncListeners()
+  pendingBillsListeners()
 
   if (process.env.WEBPACK_DEV_SERVER_URL) {
     // Load the url of the dev server if in development mode
