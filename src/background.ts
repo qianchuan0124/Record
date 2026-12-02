@@ -7,12 +7,13 @@ import { createProtocol } from 'vue-cli-plugin-electron-builder/lib'
 import installExtension, { VUEJS3_DEVTOOLS } from 'electron-devtools-installer'
 const isDevelopment = process.env.NODE_ENV !== 'production'
 import path from 'path'
-import { databaseListen } from "./db/Database";
+import { databaseListen, getDatabaseInitError } from "./db/Database";
 import { logError, logInfo, logListener } from './utils/Log'
 import { autoUpdateApp } from './utils/AutoUpdater'
 import { settingListener } from './utils/SettingCenter'
 import { cloudSyncListeners } from './utils/CloudSync'
 import { pendingBillsListeners } from './utils/PendingBills'
+import { IpcType } from './models/IpcResponse'
 
 // Scheme must be registered before the app is ready
 protocol.registerSchemesAsPrivileged([
@@ -69,6 +70,16 @@ async function createWindow() {
   // 云同步的 IPC 需要在页面加载前注册，否则设置页首次调用状态会拿不到 handler
   cloudSyncListeners()
   pendingBillsListeners()
+
+  // 数据库打开失败时，IPC handler 可能一个都没注册（页面每个请求都会报 No handler registered），
+  // 页面加载完成后主动推一次原因，界面只提示一条可执行的错误，而不是刷屏
+  win.webContents.on('did-finish-load', () => {
+    const dbError = getDatabaseInitError()
+    if (dbError) {
+      logError('notify renderer database init failed: ' + dbError.message)
+      win.webContents.send(IpcType.APP_SERVICE_ERROR, { message: dbError.message })
+    }
+  })
 
   if (process.env.WEBPACK_DEV_SERVER_URL) {
     // Load the url of the dev server if in development mode

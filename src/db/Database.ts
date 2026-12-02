@@ -155,12 +155,19 @@ function openDatabase(): Promise<void> {
 }
 
 // 应用启动时立即建立连接，保留即用即查的行为
+let databaseInitError: Error | null = null;
 const dbReady = openDatabase().catch((err) => {
+    databaseInitError = err instanceof Error ? err : new Error(String(err));
     logError("init database failed, error:" + err);
 });
 
 export function whenDatabaseReady(): Promise<void> {
     return dbReady;
+}
+
+// 数据库打开失败时，界面层需要知道原因（IPC handler 可能因此没注册）
+export function getDatabaseInitError(): Error | null {
+    return databaseInitError;
 }
 
 export function closeDatabase(): Promise<void> {

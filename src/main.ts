@@ -3,7 +3,8 @@ import App from './App.vue'
 import 'element-plus/dist/index.css'
 import ElementPlus, { ElMessage, ElNotification } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { setupGlobalErrorHandlers } from '@/utils/GlobalErrorHandler'
+import { setupGlobalErrorHandlers, notifyServiceUnavailable } from '@/utils/GlobalErrorHandler'
+import { IpcType } from '@/models/IpcResponse'
 
 const app = createApp(App)
 
@@ -66,3 +67,16 @@ function installBottomRightMessage() {
 installBottomRightMessage()
 
 app.mount('#app')
+
+// 主进程数据库打开失败时（IPC handler 可能没注册）只会推一次原因，
+// 界面合并成一条可执行的错误提示，而不是每个接口各报一条
+try {
+  const bridge = (window as any).electron
+  if (bridge && bridge.ipcRenderer) {
+    bridge.ipcRenderer.on(IpcType.APP_SERVICE_ERROR, (payload: any) => {
+      notifyServiceUnavailable(payload && payload.message)
+    })
+  }
+} catch (error) {
+  // 没有 preload（例如用浏览器直接打开）时忽略
+}

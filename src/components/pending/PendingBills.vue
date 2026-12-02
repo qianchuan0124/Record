@@ -1,7 +1,18 @@
 <template>
-  <button v-if="items.length > 0 && !panelOpen" class="pending-fab" type="button" @click="openPanel">
-    <el-icon><Bell /></el-icon>
-    <span>待确认</span>
+  <button
+    v-if="items.length > 0 && !panelOpen"
+    ref="fabRef"
+    class="pending-fab"
+    :class="{ 'is-collapsed': fabCollapsed, 'is-left': fabEdge === 'left', 'is-dragging': fabDragging }"
+    :style="fabStyle"
+    type="button"
+    :title="fabCollapsed ? '展开待确认账单' : '打开待确认账单'"
+    :aria-label="fabCollapsed ? '展开待确认账单' : '打开待确认账单'"
+    @pointerdown="startFabDrag"
+    @click="onFabClick"
+  >
+    <span class="pending-icon"><el-icon><Bell /></el-icon></span>
+    <span class="pending-label">待确认</span>
     <span class="pending-count">{{ items.length }}</span>
   </button>
 
@@ -56,7 +67,10 @@
             <el-option value="expense" :label="L10n.expense" />
             <el-option value="income" :label="L10n.income" />
           </el-select>
-          <div class="pending-amount-wrap">
+          <div
+            class="pending-amount-wrap"
+            :class="{ 'is-long-amount': String(item.amount).length > 8, 'is-very-long-amount': String(item.amount).length > 10 }"
+            :title="String(item.amount)">
             <span class="pending-currency">¥</span>
             <el-input-number
               :model-value="item.amount"
@@ -117,7 +131,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { Bell, Delete, Plus } from "@element-plus/icons-vue";
 import L10n from "@/configs/L10n.json";
@@ -150,9 +164,45 @@ let dragFrame = 0;
 let startX = 0;
 let startY = 0;
 
+const fabRef = ref<HTMLButtonElement | null>(null);
+const fabPosition = ref<{ x: number; y: number } | null>(null);
+const fabCollapsed = ref(false);
+const fabEdge = ref<"left" | "right" | null>(null);
+const fabDragging = ref(false);
+let fabStartX = 0;
+let fabStartY = 0;
+let fabStartLeft = 0;
+let fabStartTop = 0;
+let fabTargetX = 0;
+let fabTargetY = 0;
+let fabFrame = 0;
+let fabMoved = false;
+let suppressFabClick = false;
+let fabClickTimer: number | null = null;
+let panelOpenTimer: number | null = null;
+
+// 与 CSS 尺寸保持一致；收起/展开动画期间 offsetWidth 仍是过渡中的值，
+// 因此吸附位置必须按目标尺寸计算，不能读当前宽度。
+const FAB_EXPANDED_WIDTH = 136;
+const FAB_COLLAPSED_WIDTH = 40;
+const FAB_HEIGHT = 44;
+
 const panelStyle = computed(() => ({
   transform: `translate3d(${panelPosition.value.x}px, ${panelPosition.value.y}px, 0)`,
 }));
+
+const fabStyle = computed(() => {
+  const position = fabPosition.value;
+  if (!position) {
+    return {};
+  }
+  return {
+    left: `${position.x}px`,
+    top: `${position.y}px`,
+    right: "auto",
+    bottom: "auto",
+  };
+});
 
 function dateValue(item: PendingBillItem): number {
   const timestamp = new Date(item.date).getTime();
@@ -172,6 +222,162 @@ function ensurePosition() {
         y: Math.max(12, window.innerHeight - height - 24),
     };
     positionReady.value = true;
+}
+
+function clampFabPosition() {
+  const fab = fabRef.value;
+  const position = fabPosition.value;
+  if (!fab || !position) {
+    return;
+  }
+  const width = fabCollapsed.value ? FAB_COLLAPSED_WIDTH : FAB_EXPANDED_WIDTH;
+  const height = FAB_HEIGHT;
+  const maxX = Math.max(0, window.innerWidth - width);
+  const maxY = Math.max(8, window.innerHeight - height - 8);
+  let x = Math.min(Math.max(fabCollapsed.value ? 0 : 8, position.x), maxX);
+  if (fabCollapsed.value && fabEdge.value) {
+    x = fabEdge.value === "left" ? 0 : maxX;
+  }
+  fabPosition.value = {
+    x,
+    y: Math.min(Math.max(8, position.y), maxY),
+  };
+}
+
+function startFabDrag(event: PointerEvent) {
+  if (event.button !== 0) {
+    return;
+  }
+  const fab = fabRef.value;
+  if (!fab) {
+    return;
+  }
+  const rect = fab.getBoundingClientRect();
+  fabStartX = event.clientX;
+  fabStartY = event.clientY;
+  fabStartLeft = rect.left;
+  fabStartTop = rect.top;
+  fabTargetX = rect.left;
+  fabTargetY = rect.top;
+  fabMoved = false;
+  fabDragging.value = false;
+  suppressFabClick = false;
+  cancelPanelOpenTimer();
+  if (!fabPosition.value) {
+    fabPosition.value = { x: rect.left, y: rect.top };
+  }
+  window.addEventListener("pointermove", onFabDrag);
+  window.addEventListener("pointerup", stopFabDrag, { once: true });
+  window.addEventListener("pointercancel", stopFabDrag, { once: true });
+}
+
+function flushFabDrag() {
+  fabFrame = 0;
+  const fab = fabRef.value;
+  if (fab) {
+    fab.style.left = `${fabTargetX}px`;
+    fab.style.top = `${fabTargetY}px`;
+    fab.style.right = "auto";
+    fab.style.bottom = "auto";
+  }
+}
+
+function onFabDrag(event: PointerEvent) {
+  const fab = fabRef.value;
+  if (!fab) {
+    return;
+  }
+  const dx = event.clientX - fabStartX;
+  const dy = event.clientY - fabStartY;
+  if (!fabMoved && Math.abs(dx) + Math.abs(dy) < 4) {
+    return;
+  }
+  fabMoved = true;
+  fabDragging.value = true;
+  const width = fab.offsetWidth;
+  const height = fab.offsetHeight;
+  fabTargetX = Math.min(Math.max(0, fabStartLeft + dx), Math.max(0, window.innerWidth - width));
+  fabTargetY = Math.min(Math.max(8, fabStartTop + dy), Math.max(8, window.innerHeight - height - 8));
+  if (!fabFrame) {
+    fabFrame = requestAnimationFrame(flushFabDrag);
+  }
+}
+
+function stopFabDrag() {
+  if (fabFrame) {
+    cancelAnimationFrame(fabFrame);
+    fabFrame = 0;
+  }
+  window.removeEventListener("pointermove", onFabDrag);
+  const fab = fabRef.value;
+  if (!fab || !fabMoved) {
+    fabDragging.value = false;
+    return;
+  }
+  const rect = fab.getBoundingClientRect();
+  const edgeThreshold = 28;
+  const collapsed = rect.left <= edgeThreshold || rect.left + rect.width >= window.innerWidth - edgeThreshold;
+  if (collapsed) {
+    fabCollapsed.value = true;
+    fabEdge.value = rect.left <= edgeThreshold ? "left" : "right";
+    fabTargetX = fabEdge.value === "left" ? 0 : window.innerWidth - FAB_COLLAPSED_WIDTH;
+    fabTargetY = Math.min(Math.max(8, rect.top), Math.max(8, window.innerHeight - FAB_HEIGHT - 8));
+  } else {
+    fabCollapsed.value = false;
+    fabEdge.value = null;
+    fabTargetX = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - FAB_EXPANDED_WIDTH - 8));
+    fabTargetY = Math.min(Math.max(8, rect.top), Math.max(8, window.innerHeight - FAB_HEIGHT - 8));
+  }
+  fabPosition.value = { x: fabTargetX, y: fabTargetY };
+  fabDragging.value = false;
+  nextTick(clampFabPosition);
+  suppressFabClick = true;
+  if (fabClickTimer) {
+    window.clearTimeout(fabClickTimer);
+  }
+  fabClickTimer = window.setTimeout(() => {
+    suppressFabClick = false;
+    fabClickTimer = null;
+  }, 80);
+}
+
+function cancelPanelOpenTimer() {
+  if (panelOpenTimer) {
+    window.clearTimeout(panelOpenTimer);
+    panelOpenTimer = null;
+  }
+}
+
+function onFabClick() {
+  if (suppressFabClick) {
+    suppressFabClick = false;
+    return;
+  }
+  if (fabCollapsed.value) {
+    const edge = fabEdge.value;
+    fabCollapsed.value = false;
+    fabEdge.value = null;
+    nextTick(() => {
+      if (!fabPosition.value) {
+        return;
+      }
+      const maxX = Math.max(8, window.innerWidth - FAB_EXPANDED_WIDTH - 8);
+      fabPosition.value = {
+        x: edge === "left" ? 8 : maxX,
+        y: fabPosition.value.y,
+      };
+      clampFabPosition();
+    });
+    cancelPanelOpenTimer();
+    panelOpenTimer = window.setTimeout(() => {
+      panelOpenTimer = null;
+      if (!fabCollapsed.value && items.value.length > 0) {
+        openPanel();
+      }
+    }, 220);
+    return;
+  }
+  openPanel();
 }
 
 function openPanel() {
@@ -398,6 +604,7 @@ onMounted(() => {
     }
   });
   window.addEventListener("resize", clampPosition);
+  window.addEventListener("resize", clampFabPosition);
 });
 
 onBeforeUnmount(() => {
@@ -406,13 +613,26 @@ onBeforeUnmount(() => {
     unsubscribe = null;
   }
   window.removeEventListener("resize", clampPosition);
+  window.removeEventListener("resize", clampFabPosition);
   window.removeEventListener("pointermove", onDrag);
+  window.removeEventListener("pointermove", onFabDrag);
+  window.removeEventListener("pointerup", stopFabDrag);
+  window.removeEventListener("pointercancel", stopFabDrag);
   window.removeEventListener("pointerup", stopDrag);
   window.removeEventListener("pointercancel", stopDrag);
   if (dragFrame) {
     cancelAnimationFrame(dragFrame);
     dragFrame = 0;
   }
+  if (fabFrame) {
+    cancelAnimationFrame(fabFrame);
+    fabFrame = 0;
+  }
+  if (fabClickTimer) {
+    window.clearTimeout(fabClickTimer);
+    fabClickTimer = null;
+  }
+  cancelPanelOpenTimer();
   if (saveTimer) {
     window.clearTimeout(saveTimer);
     saveTimer = null;
@@ -428,36 +648,118 @@ onBeforeUnmount(() => {
   z-index: 3000;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 42px;
-  padding: 0 17px;
+  gap: 8px;
+  width: 136px;
+  height: 44px;
+  padding: 0 14px;
   color: #ffffff;
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   background: linear-gradient(135deg, #7667dd 0%, #6353cf 100%);
-  border: none;
-  border-radius: 21px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 22px;
   box-shadow: 0 10px 24px rgba(99, 83, 207, 0.3);
-  transition: transform 0.16s ease, box-shadow 0.16s ease;
+  touch-action: none;
+  user-select: none;
+  transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), gap 0.22s ease, border-radius 0.22s ease, box-shadow 0.2s ease, transform 0.16s ease, filter 0.16s ease;
 }
 
 .pending-fab:hover {
+  filter: brightness(1.06);
   box-shadow: 0 12px 28px rgba(99, 83, 207, 0.38);
   transform: translateY(-1px);
+}
+
+.pending-icon {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background-color: rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  transition: width 0.22s ease, height 0.22s ease, background-color 0.22s ease;
 }
 
 .pending-fab:active {
   transform: translateY(0);
 }
 
+.pending-fab.is-dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.pending-fab.is-collapsed {
+  gap: 2px;
+  width: 40px;
+  height: 44px;
+  padding: 0 2px;
+  border-radius: 14px 0 0 14px;
+  box-shadow: -6px 10px 24px rgba(77, 64, 160, 0.22);
+}
+
+.pending-fab.is-collapsed.is-left {
+  border-radius: 0 14px 14px 0;
+  box-shadow: 6px 10px 24px rgba(77, 64, 160, 0.22);
+}
+
+.pending-fab.is-collapsed:hover {
+  box-shadow: -6px 10px 28px rgba(77, 64, 160, 0.28);
+}
+
+.pending-fab.is-collapsed.is-left:hover {
+  box-shadow: 6px 10px 28px rgba(77, 64, 160, 0.28);
+}
+
+.pending-fab.is-collapsed .pending-label {
+  max-width: 0;
+  opacity: 0;
+  transform: translateX(-4px);
+}
+
+.pending-fab.is-collapsed .pending-icon {
+  width: 14px;
+  height: 14px;
+  background-color: transparent;
+  border-radius: 0;
+}
+
+.pending-fab.is-collapsed .pending-icon .el-icon {
+  font-size: 14px;
+}
+
+.pending-fab.is-collapsed .pending-count {
+  min-width: 14px;
+  height: 16px;
+  padding: 0 2px;
+  background-color: rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  font-size: 9px;
+}
+
+.pending-label {
+  max-width: 48px;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 1;
+  transform: translateX(0);
+  transition: max-width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.14s ease, transform 0.22s ease;
+}
+
 .pending-count {
-  min-width: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
   padding: 0 5px;
-  background-color: rgba(255, 255, 255, 0.22);
-  border-radius: 9px;
+  background-color: rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
   font-size: 11px;
+  line-height: 1;
   text-align: center;
 }
 
@@ -646,7 +948,8 @@ onBeforeUnmount(() => {
 }
 
 .pending-row-main {
-  grid-template-columns: 124px 66px minmax(0, 1fr) 26px;
+  grid-template-columns: 116px 62px minmax(0, 1fr) 24px;
+  gap: 6px;
 }
 
 .pending-row-main > * {
@@ -655,7 +958,7 @@ onBeforeUnmount(() => {
 
 .pending-row-meta {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  width: calc(100% - 34px);
+  width: calc(100% - 30px);
   gap: 10px;
   margin-top: 8px;
 }
@@ -666,13 +969,13 @@ onBeforeUnmount(() => {
 }
 
 .pending-row-main :deep(.pending-date.el-input) {
-  width: 124px;
-  min-width: 124px;
+  width: 116px;
+  min-width: 116px;
 }
 
 .pending-type {
-  width: 66px;
-  min-width: 66px;
+  width: 62px;
+  min-width: 62px;
 }
 
 .pending-amount-wrap {
@@ -684,7 +987,7 @@ onBeforeUnmount(() => {
 
 .pending-currency {
   position: absolute;
-  left: 9px;
+  left: 8px;
   z-index: 1;
   color: #8b90a0;
   font-size: 12px;
@@ -697,11 +1000,21 @@ onBeforeUnmount(() => {
 }
 
 .pending-amount :deep(.el-input__inner) {
-  padding-left: 23px;
+  padding-left: 20px;
   color: #e5484d;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.pending-amount-wrap.is-long-amount :deep(.el-input__inner) {
+  padding-left: 18px;
+  font-size: 11px;
+}
+
+.pending-amount-wrap.is-very-long-amount :deep(.el-input__inner) {
+  padding-left: 16px;
+  font-size: 10px;
 }
 
 .pending-card.is-income .pending-amount :deep(.el-input__inner) {
@@ -718,8 +1031,8 @@ onBeforeUnmount(() => {
 .pending-remove {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   color: #b6bac5;
   background: transparent;
