@@ -166,6 +166,90 @@ body {
   border-radius: 12px;
 }
 
+/* 待确认重复账单确认框：和控制台其他弹窗保持同一套圆角、留白和主色 */
+.el-message-box.pending-duplicate-dialog {
+  width: 420px;
+  max-width: calc(100vw - 40px);
+  padding: 20px 22px 18px;
+  background-color: #ffffff;
+  border: 1px solid #ebe8f6;
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(27, 31, 39, 0.2);
+}
+
+.pending-duplicate-dialog .el-message-box__header {
+  padding: 0 28px 10px 0;
+}
+
+.pending-duplicate-dialog .el-message-box__title {
+  color: #1b1f27;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.pending-duplicate-dialog .el-message-box__headerbtn {
+  top: 16px;
+  right: 16px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.pending-duplicate-dialog .el-message-box__headerbtn:hover {
+  background-color: #f0edfb;
+}
+
+.pending-duplicate-dialog .el-message-box__content {
+  padding: 0;
+  color: #5a6274;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.pending-duplicate-dialog .el-message-box__container {
+  align-items: flex-start;
+}
+
+.pending-duplicate-dialog .el-message-box__status {
+  margin-top: 2px;
+  font-size: 18px;
+}
+
+.pending-duplicate-dialog .el-message-box__message {
+  padding-left: 2px;
+}
+
+.pending-duplicate-dialog .el-message-box__message p {
+  margin: 0;
+}
+
+.pending-duplicate-dialog .el-message-box__btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 18px;
+}
+
+.pending-duplicate-dialog .el-message-box__btns .el-button {
+  min-width: 72px;
+  height: 32px;
+  margin-left: 0;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.pending-duplicate-dialog .el-message-box__btns .el-button--primary {
+  color: #ffffff;
+  background-color: #6c5dd3;
+  border-color: #6c5dd3;
+}
+
+.pending-duplicate-dialog .el-message-box__btns .el-button--primary:hover {
+  background-color: #7d6fda;
+  border-color: #7d6fda;
+}
+
 .el-dialog__header {
   font-weight: 600;
 }

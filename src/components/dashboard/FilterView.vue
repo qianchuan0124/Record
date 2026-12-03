@@ -180,6 +180,26 @@ async function updateDisplayValues(filter: string) {
   }
 }
 
+function jumpToDate(date: Date) {
+  if (isNaN(date.getTime())) {
+    return;
+  }
+  currentDate.value = date;
+  currentFilter.value.categorys = [];
+  currentFilter.value.types = [];
+  currentFilter.value.keyword = "";
+  currentFilter.value.isAll = false;
+  categoryFilter.value?.cleanValues();
+  typeFilter.value?.cleanValues();
+  remarkFilter.value?.cleanValues();
+  const startTime = new Date(date);
+  startTime.setHours(0, 0, 0, 0);
+  const endTime = new Date(startTime);
+  endTime.setDate(endTime.getDate() + 1);
+  updateTime(startTime, endTime);
+  emitFilterChanged();
+}
+
 function onMonthChanged(changedMonth: Month) {
   currentDate.value = changedMonth.date;
   const [startTime, endTime] = getFirstAndLastDate(currentDate.value);
@@ -252,6 +272,7 @@ onDeactivated(() => {
 
 defineExpose({
   onMonthChanged,
+  jumpToDate,
 });
 
 notifyCenter.on(NotifyType.IMPORT_DATA_SUCCESS, loadData);

@@ -52,7 +52,9 @@
             <ul v-show="!collapsedIds[index]">
               <li
                 v-for="record in dailyRecords.records"
-                :key="record.id.toString()">
+                :key="record.id.toString()"
+                :data-record-id="record.id.toString()"
+                :class="{ 'is-highlighted': highlightedRecordId === Number(record.id) }">
                 <!-- 展示每条记录的内容，这里假设有一个content属性 -->
                 <el-row
                   class="record-cell"
@@ -186,6 +188,7 @@
 
 <script lang="ts" setup>
 import {
+  nextTick,
   onMounted,
   ref,
   defineExpose,
@@ -250,6 +253,8 @@ const currentFilter = ref<Filter>({
 });
 
 const isLoaded = ref<boolean>(false);
+const highlightedRecordId = ref<number | null>(null);
+let highlightTimer: number | null = null;
 
 // 切换日期的折叠状态
 function toggleCollapse(id: number) {
@@ -370,9 +375,60 @@ function reloadData() {
   refreshData(currentFilter.value);
 }
 
+async function jumpToRecord(id: number, date: string) {
+  const target = new Date(date);
+  if (isNaN(target.getTime())) {
+    return false;
+  }
+  const startTime = new Date(target);
+  startTime.setHours(0, 0, 0, 0);
+  const endTime = new Date(startTime);
+  endTime.setDate(endTime.getDate() + 1);
+  const filter: Filter = {
+    categorys: [],
+    types: [],
+    startTime,
+    endTime,
+    keyword: "",
+    isAll: false,
+  };
+  currentFilter.value = filter;
+  await refreshData(filter);
+  const groupIndex = records.value.findIndex((group) =>
+    group.records.some((record) => Number(record.id) === Number(id))
+  );
+  if (groupIndex < 0) {
+    return false;
+  }
+  const record = records.value[groupIndex].records.find(
+    (entry) => Number(entry.id) === Number(id)
+  );
+  if (!record) {
+    return false;
+  }
+  collapsedIds.value[groupIndex] = false;
+  selectedRecord.value = record;
+  countInBudget.value = Number(record.countInBudget ?? 1) !== 0;
+  await nextTick();
+  const element = document.querySelector(
+    `[data-record-id="${record.id}"]`
+  ) as HTMLElement | null;
+  element?.scrollIntoView({ block: "center", behavior: "smooth" });
+  highlightedRecordId.value = Number(record.id);
+  if (highlightTimer) {
+    window.clearTimeout(highlightTimer);
+  }
+  highlightTimer = window.setTimeout(() => {
+    highlightedRecordId.value = null;
+    highlightTimer = null;
+  }, 1800);
+  return true;
+}
+
 defineExpose({
   reloadData,
   onFilterChanged,
+  jumpToRecord,
 });
 
 function registerNotify() {
@@ -422,6 +478,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disableNotify();
+  if (highlightTimer) {
+    window.clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
 });
 </script>
 
@@ -466,6 +526,27 @@ ul {
 
 .is-selected {
   background-color: #f5f2fe;
+}
+
+li.is-highlighted .record-cell {
+  animation: record-jump-highlight 1.8s ease-out;
+}
+
+@keyframes record-jump-highlight {
+  0% {
+    background-color: #efecfb;
+    box-shadow: inset 0 0 0 2px rgba(108, 93, 211, 0.75);
+  }
+
+  55% {
+    background-color: #f3f0fe;
+    box-shadow: inset 0 0 0 2px rgba(108, 93, 211, 0.45);
+  }
+
+  100% {
+    background-color: #f5f2fe;
+    box-shadow: inset 0 0 0 2px rgba(108, 93, 211, 0);
+  }
 }
 
 .record-group {

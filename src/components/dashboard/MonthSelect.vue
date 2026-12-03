@@ -58,6 +58,7 @@ import {
   ref,
   nextTick,
   defineEmits,
+  defineExpose,
   onDeactivated,
   onUnmounted,
 } from "vue";
@@ -136,6 +137,27 @@ function scrollTo() {
 }
 
 const emit = defineEmits(["monthChanged"]);
+
+function selectMonth(date: Date) {
+  const index = months.value.findIndex(
+    (item) =>
+      item.date.getFullYear() === date.getFullYear() &&
+      item.date.getMonth() === date.getMonth()
+  );
+  if (index < 0) {
+    return false;
+  }
+  isSelected.value = index;
+  selectedYear.value = date.getFullYear().toString();
+  nextTick(() => {
+    const monthItem = monthList.value[index];
+    if (monthItem && scrollList.value) {
+      scrollList.value.scrollTop =
+        monthItem.offsetTop - scrollList.value.offsetTop;
+    }
+  });
+  return true;
+}
 
 function onTapCell(index: number) {
   isSelected.value = index;
@@ -223,6 +245,10 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   disableNotify();
+});
+
+defineExpose({
+  selectMonth,
 });
 </script>
 

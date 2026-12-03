@@ -298,5 +298,9 @@
   "manual_tax_base_tip": "按工资条/文档的累计数手动计算",
   "prior_taxable": "上月累计所得",
   "prior_paid_tax": "上月已缴税",
-  "pending_added": "已加入账单"
+  "pending_added": "已加入账单",
+  "pending_duplicate_title": "存在主账单已有记录",
+  "pending_duplicate_message": "有 {count} 条待确认记录与主账单相同，是否继续添加？",
+  "pending_continue_add": "继续添加",
+  "pending_review_first": "再看看"
 }

@@ -791,6 +791,39 @@ async function fetchPayrollIncomeInRange(startTime?: number, endTime?: number): 
     return Number((row as { total: number }).total) || 0;
 }
 
+/** 判断待确认账单是否已存在于正式账单：本地自然日 + 金额 + 收支 + 大类 + 子类 */
+export async function findDuplicateRecordForPending(input: {
+    date: string;
+    amount: number;
+    typeRaw: "expense" | "income";
+    category: string;
+    subCategory: string;
+}): Promise<number | null> {
+    const dateObj = new Date(input.date);
+    if (isNaN(dateObj.getTime())) {
+        return null;
+    }
+    dateObj.setHours(0, 0, 0, 0);
+    const type = input.typeRaw === "income" ? "收入" : "支出";
+    const amount = Number(input.amount);
+    if (!amount || !input.category || !input.subCategory) {
+        return null;
+    }
+    const row = await dbGet(
+        `SELECT id FROM record
+         WHERE isDeleted = 0
+           AND date = ?
+           AND ABS(amount - ?) < 0.005
+           AND type = ?
+           AND category = ?
+           AND subCategory = ?
+         ORDER BY id DESC
+         LIMIT 1`,
+        [dateObj.getTime(), amount, type, input.category, input.subCategory]
+    ) as { id: number } | undefined;
+    return row ? Number(row.id) : null;
+}
+
 export async function createRecord(record: Record): Promise<number> {
     const { date, type, subCategory, category, amount, remark } = record;
     const dateObj = new Date(date);
@@ -1964,6 +1997,7 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
     const bonusItems = Array.isArray(payload && payload.bonuses) ? payload.bonuses : [];
     const budgetItems = Array.isArray(payload && payload.budgets) ? payload.budgets : [];
     const depositItems = Array.isArray(payload && payload.deposits) ? payload.deposits : [];
+    const customBankItems = Array.isArray(payload && payload.customBanks) ? payload.customBanks : [];
     const categoryItems = Array.isArray(payload && payload.categories) ? payload.categories : [];
 
     const salaryRows: SalaryRecord[] = [];
@@ -2027,6 +2061,31 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
         await runDatabase("DELETE FROM annual_bonus");
         await runDatabase("DELETE FROM budget_item");
         await runDatabase("DELETE FROM deposit_record");
+
+        // 移动端 v1.5 的 customBanks 是独立银行目录，即使没有存款引用也要保留。
+        // 桌面端内置银行由安装包提供；这里只恢复非内置银行，并复用同名记录。
+        for (const item of customBankItems) {
+            const name = String(item && item.name ? item.name : "").trim();
+            if (!name || presetByName(name)) {
+                continue;
+            }
+            const icon = String(item && item.icon ? item.icon : "");
+            const existing = await dbGet(
+                "SELECT id FROM deposit_bank WHERE name = ? ORDER BY isDeleted ASC, id ASC LIMIT 1",
+                [name]
+            ) as { id: number } | undefined;
+            if (existing) {
+                await runDatabase(
+                    "UPDATE deposit_bank SET icon = ?, isDeleted = 0 WHERE id = ?",
+                    [icon, existing.id]
+                );
+            } else {
+                await runDatabase(
+                    "INSERT INTO deposit_bank (name, icon) VALUES (?, ?)",
+                    [name, icon]
+                );
+            }
+        }
 
         for (const item of records) {
             const date = mobileDate(item && item.date);

@@ -16,13 +16,15 @@
     <span class="pending-count">{{ items.length }}</span>
   </button>
 
-  <section
-    v-if="panelOpen"
-    ref="panelRef"
-    class="pending-panel"
-    :class="{ 'is-dragging': dragging }"
-    :style="panelStyle"
-  >
+  <transition name="pending-panel">
+    <section
+      v-if="panelOpen"
+      ref="panelRef"
+      class="pending-panel"
+      :class="{ 'is-dragging': dragging }"
+      :style="panelStyle"
+    >
+      <div class="pending-panel-inner">
     <header class="pending-header" @pointerdown="startDrag">
       <div class="pending-heading">
         <span class="pending-accent"><el-icon><Bell /></el-icon></span>
@@ -47,6 +49,13 @@
         class="pending-card"
         :class="{ 'is-income': item.typeRaw === 'income' }"
       >
+        <div v-if="item.duplicateRecordId" class="pending-duplicate-row">
+          <button type="button" class="pending-duplicate" @click="jumpToDuplicate(item)">
+            <el-icon><Warning /></el-icon>
+            <span>主账单已有，点击对比</span>
+          </button>
+        </div>
+
         <div class="pending-row pending-row-main">
           <el-date-picker
             :model-value="dateValue(item)"
@@ -56,6 +65,7 @@
             format="YYYY-MM-DD"
             :clearable="false"
             :teleported="false"
+            placement="auto"
             class="pending-date"
             @update:model-value="updateDate(item, $event)" />
           <el-select
@@ -113,7 +123,7 @@
             size="small"
             placeholder="备注 / 商户"
             class="pending-remark"
-            @change="touch(item)" />
+            @input="touch(item)" />
           <el-button type="primary" size="small" class="pending-add" :disabled="confirming" @click="confirmItem(item)">
             <el-icon class="pending-add-icon"><Plus /></el-icon>
             <span>添加</span>
@@ -126,14 +136,16 @@
       <span class="pending-hint">共 {{ items.length }} 条待核对</span>
       <el-button type="primary" size="small" :disabled="items.length === 0 || confirming" @click="confirmAll">全部添加</el-button>
       <el-button size="small" :disabled="confirming" @click="closePanel">关闭</el-button>
-    </footer>
-  </section>
+      </footer>
+      </div>
+    </section>
+  </transition>
 </template>
 
 <script lang="ts" setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
-import { Bell, Delete, Plus } from "@element-plus/icons-vue";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { Bell, Delete, Plus, Warning } from "@element-plus/icons-vue";
 import L10n from "@/configs/L10n.json";
 import { PendingBillItem } from "@/models/PendingBill";
 import { CategoryItem, getCategories } from "@/configs/CategoryParser";
@@ -385,6 +397,8 @@ function openPanel() {
     ensurePosition();
   }
   panelOpen.value = true;
+  // 打开面板时刷新一次，确保主账单刚新增/修改后重复标识是最新的
+  void loadPending();
   window.requestAnimationFrame(() => {
     clampPosition();
     const body = panelRef.value?.querySelector(".pending-body") as HTMLElement | null;
@@ -476,21 +490,30 @@ function stopDrag() {
 
 function applyItems(next: PendingBillItem[]) {
   items.value = next;
+  localDirty = false;
   if (next.length === 0) {
     panelOpen.value = false;
   }
 }
 
 let saveTimer: number | null = null;
+let editRevision = 0;
+let saveRequest = 0;
+let localDirty = false;
 function scheduleSave() {
   if (saveTimer) {
     window.clearTimeout(saveTimer);
   }
   saveTimer = window.setTimeout(async () => {
     saveTimer = null;
+    const revision = editRevision;
+    const request = ++saveRequest;
     try {
       const result = await savePendingBills(items.value);
-      applyItems(result.items);
+      // 保存请求在途期间又发生了编辑或确认/删除时，不能让旧响应覆盖本地状态。
+      if (revision === editRevision && request === saveRequest) {
+        applyItems(result.items);
+      }
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : L10n.system_error);
     }
@@ -499,6 +522,8 @@ function scheduleSave() {
 
 function touch(item: PendingBillItem) {
   item.updatedAt = new Date().toISOString();
+  editRevision += 1;
+  localDirty = true;
   scheduleSave();
 }
 
@@ -524,10 +549,22 @@ function onCategoryChange(item: PendingBillItem) {
   touch(item);
 }
 
+function jumpToDuplicate(item: PendingBillItem) {
+  if (!item.duplicateRecordId) {
+    return;
+  }
+  notifyCenter.emit(NotifyType.NAVIGATE_TO_RECORD, {
+    id: item.duplicateRecordId,
+    date: item.date,
+  });
+}
+
 async function removeItem(item: PendingBillItem) {
   if (confirming.value) {
     return;
   }
+  editRevision += 1;
+  saveRequest += 1;
   try {
     const result = await deletePendingBill(item.id);
     applyItems(result.items);
@@ -540,6 +577,8 @@ async function confirmItem(item: PendingBillItem) {
   if (confirming.value) {
     return;
   }
+  editRevision += 1;
+  saveRequest += 1;
   confirming.value = true;
   try {
     const result = await confirmPendingBill(item.id);
@@ -559,10 +598,31 @@ async function confirmAll() {
   if (confirming.value) {
     return;
   }
-  confirming.value = true;
+  const duplicateCount = items.value.filter((item) => !!item.duplicateRecordId).length;
   const ids = items.value.map((item) => item.id);
-  let added = 0;
+  editRevision += 1;
+  saveRequest += 1;
+  confirming.value = true;
   try {
+    if (duplicateCount > 0) {
+      try {
+        await ElMessageBox.confirm(
+          L10n.pending_duplicate_message.replace("{count}", String(duplicateCount)),
+          L10n.pending_duplicate_title,
+          {
+            confirmButtonText: L10n.pending_continue_add,
+            cancelButtonText: L10n.pending_review_first,
+            type: "warning",
+            distinguishCancelAndClose: true,
+            closeOnClickModal: false,
+            customClass: "pending-duplicate-dialog",
+          }
+        );
+      } catch (error) {
+        return;
+      }
+    }
+    let added = 0;
     for (const id of ids) {
       try {
         const result = await confirmPendingBill(id);
@@ -585,9 +645,15 @@ async function confirmAll() {
 }
 
 async function loadPending() {
+  if (localDirty) {
+    return;
+  }
+  const revision = editRevision;
   try {
     const result = await fetchPendingBills();
-    applyItems(result.items);
+    if (revision === editRevision) {
+      applyItems(result.items);
+    }
   } catch (error) {
     // 没有同步目录或文件时静默
   }
@@ -599,6 +665,10 @@ onMounted(() => {
   loadPending();
   categoryOptions.value = getCategories();
   unsubscribe = window.electron.ipcRenderer.on(IpcType.PENDING_BILLS_EVENT, (payload: any) => {
+    // 本地还有未落盘编辑时，不用文件广播覆盖当前输入。
+    if (localDirty || saveTimer || confirming.value) {
+      return;
+    }
     if (payload && Array.isArray(payload.items)) {
       applyItems(payload.items);
     }
@@ -641,6 +711,35 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.pending-panel-inner {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pending-panel-enter-active,
+.pending-panel-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.pending-panel-enter-active .pending-panel-inner,
+.pending-panel-leave-active .pending-panel-inner {
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.pending-panel-enter-from,
+.pending-panel-leave-to {
+  opacity: 0;
+}
+
+.pending-panel-enter-from .pending-panel-inner,
+.pending-panel-leave-to .pending-panel-inner {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+}
+
 .pending-fab {
   position: fixed;
   right: 24px;
@@ -884,7 +983,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 12px;
   overflow-y: auto;
-  background-color: #ffffff;
+  background-color: #f7f7fb;
 }
 
 .pending-body::-webkit-scrollbar {
@@ -909,12 +1008,12 @@ onBeforeUnmount(() => {
 
 .pending-card {
   position: relative;
-  padding: 10px 10px 10px 14px;
-  background-color: #fbfbfd;
+  padding: 11px 11px 11px 14px;
+  background-color: #ffffff;
   border: 1px solid #eef0f5;
-  border-radius: 11px;
-  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  border-radius: 12px;
+  box-shadow: 0 2px 7px rgba(27, 31, 39, 0.045);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
 .pending-card::before {
@@ -934,7 +1033,8 @@ onBeforeUnmount(() => {
 
 .pending-card:hover {
   background-color: #ffffff;
-  border-color: #e4e0f2;
+  border-color: #e1dbf4;
+  box-shadow: 0 4px 14px rgba(108, 93, 211, 0.07);
 }
 
 .pending-card + .pending-card {
@@ -966,6 +1066,37 @@ onBeforeUnmount(() => {
 .pending-row-note {
   grid-template-columns: minmax(0, 1fr) auto;
   margin-top: 8px;
+}
+
+.pending-duplicate-row {
+  margin-bottom: 8px;
+}
+
+.pending-duplicate {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 5px 9px;
+  color: #9a6700;
+  background-color: #fff7e6;
+  border: 1px solid #f5d89a;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.pending-duplicate:hover {
+  color: #7a5100;
+  background-color: #ffefcf;
+  border-color: #ecc66b;
+}
+
+.pending-duplicate .el-icon {
+  flex: 0 0 auto;
+  font-size: 13px;
 }
 
 .pending-row-main :deep(.pending-date.el-input) {
@@ -1021,6 +1152,26 @@ onBeforeUnmount(() => {
   color: #2f9e6e;
 }
 
+.pending-card :deep(.el-input__wrapper),
+.pending-card :deep(.el-select__wrapper) {
+  background-color: #f8f8fc;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #eef0f5;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pending-card :deep(.el-input__wrapper:hover),
+.pending-card :deep(.el-select__wrapper:hover) {
+  background-color: #fbfaff;
+  box-shadow: inset 0 0 0 1px #ded8f3;
+}
+
+.pending-card :deep(.el-input__wrapper.is-focus),
+.pending-card :deep(.el-select__wrapper.is-focused) {
+  background-color: #ffffff;
+  box-shadow: inset 0 0 0 1px #b8abea;
+}
+
 .pending-category,
 .pending-subcategory,
 .pending-remark {
@@ -1069,7 +1220,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background-color: #fbfbfd;
+  background-color: #ffffff;
   border-top: 1px solid #f0eef8;
 }
 

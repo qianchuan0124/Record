@@ -1,8 +1,8 @@
-# 桌面端备份同步协议 v1.0
+# 桌面端备份同步协议 v1.4
 
 > 对应实现：`src/utils/CloudSync.ts`、`src/db/Database.ts`
 > 适用端：Record macOS 桌面版
-> 最后更新：2026-11-22
+> 最后更新：2026-12-03
 
 ## 1. 传输方式与边界
 
@@ -164,7 +164,7 @@ record_yyyyMMdd_HHmmss_<deviceTag>_<mode>[_n].db
 
 恢复移动端 JSON 时同样先备份本机数据库，再按第 8 节执行整库覆盖。
 
-## 7. 移动端 JSON 兼容（对应移动端协议 v1.1）
+## 7. 移动端 JSON 兼容（对应移动端协议 v1.8）
 
 ### 7.1 扫描位置
 
@@ -195,6 +195,7 @@ record_yyyyMMdd_HHmmss_<deviceTag>_<mode>[_n].db
 |---|---|
 | `records[]` | `record` |
 | `categories[]` | 重建 `category-custom.json` 分类树 |
+| `customBanks[]` | `deposit_bank`，恢复非内置银行；`colorHex/order` 桌面端暂不存储 |
 | `deposits[]` | `deposit_record`，按 `bankName` 关联内置/自定义银行 |
 | `salaries[]` | `salary_record`，净收入按 `max(0, 基本工资 + 加班费 + 一次性奖金 - 五险一金 - 税)` 计算 |
 | `bonuses[]` | `annual_bonus` |
@@ -204,10 +205,12 @@ record_yyyyMMdd_HHmmss_<deviceTag>_<mode>[_n].db
 
 - `budgetSettings` 缺失时保留本机当前账期配置，不重置为默认值。
 - `payrollSettings.salaryTaxMonthMode` 缺失时保留本机当前算税月份配置。
-- `deposit_bank` 不删除；恢复只重建存款记录，缺失的移动端银行名称会补建为自定义银行。
+- `deposit_bank` 不整体删除；先按 `customBanks[]` 恢复非内置银行，再重建存款记录；存款中缺失的移动端银行名称会补建为自定义银行。
+- 移动端 `customBanks[].colorHex/order` 桌面端表结构暂无对应列，恢复时忽略，仅保留 `name/icon`。
 - 移动端日期为 ISO 8601；桌面端统一取本地当天 00:00 存储，避免时区导致跨日。
 - 移动端 `typeRaw` 的 `expense` / `income` 映射为桌面端 `支出` / `收入`。
 - 未知字段忽略；缺少 `hardware` 或 `budgetSettings` 不阻断恢复。
+- `sceneProfiles` / `sceneSamples` 桌面端暂无对应表，导入移动 JSON 时忽略；它们仍保留在 iOS 本机和固定同步文件中。
 
 ### 7.4 恢复安全
 
@@ -215,15 +218,43 @@ record_yyyyMMdd_HHmmss_<deviceTag>_<mode>[_n].db
 
 ### 7.5 待确认账单实时文件
 
-移动端还会在同步目录写入固定文件名 `record-pending-bills.json`，桌面端按移动端协议 v1.4 处理：
+移动端旧 pending 流程会在同步目录写入固定文件名 `record-pending-bills.json`，桌面端按移动端协议 v1.5–v1.8 的兼容章节处理：
 
 - 扫描同步目录、同步根目录、上级目录和桌面；读取最新的待确认文件。
 - 按 `id + updatedAt` 合并条目，按 `deletedAt` 合并 tombstone，只保留最近 90 天删除记录。
-- 同一指纹（分钟时间 + 金额 + 分类 + 子分类）只保留更新时间较新的一条，按账单日期倒序展示。
+- 同一指纹（分钟时间 + 金额 + 收支方向 + 分类 + 子分类）只保留更新时间较新的一条，按账单日期倒序展示。
 - 有待确认条目时，主窗口右下角显示常驻浮动按钮；点击打开可拖动的悬浮面板。
 - 修改备注、金额、日期、收支方向、分类/子分类时立即写回 `record-pending-bills.json`，由 iCloud 实时同步。
 - 删除写入 tombstone；点击「添加」或「全部添加」才写入正式 `record` 表，并从待确认文件移除。
 - 桌面端不处理 `record-merchant-categories.json`；该文件仅用于移动端 OCR 分类学习。
+- 桌面端会把待确认项与正式 `record` 按“本地自然日 + 金额（两位小数）+ 收支方向 + 大类 + 子类”比对；命中时显示「主账单已有」标识，点击会切换到总览并定位到对应账单，待确认面板保持打开，定位后对应行短暂高亮，便于对比。
+
+### 7.6 移动端 v1.5–v1.8 其他固定文件
+
+移动端 v1.5–v1.8 还定义了以下固定名字文件，均不参与版本快照、不参与桌面端业务库恢复：
+
+- `record-merchant-categories.json`：商户分类学习映射，桌面端忽略。
+- `record-scene-profiles.json`：用户场景识别策略，桌面端暂无对应功能，忽略。
+- `record-scene-profile-samples.json`：场景识别样本，桌面端暂无对应功能，忽略。
+- `record-scene-records.json`：场景识别记录元数据（只含记录/账单/文本，不含图片或录屏媒体），桌面端读取其中未处理记录的 `bills`，作为待确认账单显示。
+
+移动端 v1.8 的新场景识别主流程将识别记录元数据写入 `record-scene-records.json`，图片/录屏媒体仅保存在 iOS 本机。桌面端现在会读取未处理场景记录中的 `bills`，因此新场景流程产生的待处理账单也能进入桌面待确认面板。
+
+移动端 v1.8 的五个固定文件均不参与桌面端版本列表。桌面端把 `record-pending-bills.json` 和 `record-scene-records.json` 作为待确认兼容数据读取；商户映射、场景策略、场景样本只做忽略。它们都不进入 `record-backup-*`，也不会被桌面版本恢复覆盖。
+
+### 7.7 场景识别记录兼容
+
+桌面端读取 `record-scene-records.json` 时：
+
+- 只展示未被 `processed[]` 标记、且 `processedAt` 为空的记录中的 `bills`；
+- 有记录级 tombstone 且同步时间不晚于 `deletedAt` 的记录不展示；
+- 每条 bill 继承所属 scene record 的 `id`，桌面内部用 `source=scene`、`sceneRecordId` 区分来源；
+- 修改 bill：写回 scene record 的 `bills`，并更新 bill/record 的 `updatedAt`，保留 `lineTexts/profile/mediaFilename` 等其他字段；
+- 删除 bill：从 record 的 `bills` 移除；最后一条移除后把 record 从 `records[]` 移出，并写 `processed[]` 标记；
+- 确认 bill：先写入桌面正式 `record`，再从 scene record 移除；最后一条移除后同样移出 record 并写 `processed[]` 标记；
+- 读取时兼容旧文件的 record 级 `processedAt`；写入时会把旧 processedAt 记录迁移为 `processed[]` 标记并从 `records[]` 移除；
+- 图片/录屏媒体不同步，桌面端没有媒体预览；
+- scene record 的 tombstone 和 `processed[]` 标记都只保留最近 90 天，与移动端一致。
 
 ## 8. 冲突与限制
 
@@ -232,6 +263,7 @@ record_yyyyMMdd_HHmmss_<deviceTag>_<mode>[_n].db
 - 桌面端以 `latest.json` 的 `created_ts` 判断云端是否更新；移动端 JSON 不参与自动同步，需在版本列表中手动选择恢复。
 - `latest.json` 不包含 `schemaVersion`；表结构由打开数据库时的升级逻辑补齐。
 - 快照是明文文件，包含账单、工资、个税、存款等敏感数据；安全性依赖用户选择的目录和系统文件保护。
+- `record-pending-bills.json` / `record-scene-records.json` 解析失败时，读取侧返回空列表；写回操作会拒绝覆盖并报错，需先修复损坏的 JSON。
 - `device` 只写硬件型号标识（如 `Mac16,10`）；`deviceTag` 来自随机匿名设备标识文件 `device-id`。主机名、序列号、硬件 UUID、Apple ID、用户名均不写入快照。
 
 ## 9. 代码位置

@@ -7,7 +7,7 @@
           <span class="panel_title">{{ L10n.dashboard }}</span>
         </span>
       </template>
-      <DashboardHome></DashboardHome>
+      <DashboardHome ref="dashboardHome"></DashboardHome>
     </el-tab-pane>
     <el-tab-pane name="payroll">
       <template #label>
@@ -49,7 +49,7 @@
 </template>
 
 <script lang="ts" setup>
-import { onMounted, onUnmounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref, ComponentPublicInstance } from "vue";
 import { ElMessage } from "element-plus";
 import type { TabsInstance } from "element-plus";
 import { IpcType } from "@/models/IpcResponse";
@@ -67,10 +67,21 @@ const tabPosition = ref<TabsInstance["tabPosition"]>("left");
 // 页签内容用 v-show 隐藏，组件不会重新挂载；把当前页签传给薪酬页，
 // 让它在自己被切到时立刻按真实宽度收口，避免切换后列宽再跳一次。
 const activeTab = ref("dashboard");
+const dashboardHome = ref<ComponentPublicInstance<typeof DashboardHome> | null>(null);
 
 let unsubscribeCloud: (() => void) | null = null;
 
+async function handleNavigateToRecord(payload: any) {
+  if (!payload || !payload.id) {
+    return;
+  }
+  activeTab.value = "dashboard";
+  await nextTick();
+  dashboardHome.value?.navigateToRecord(Number(payload.id), String(payload.date || ""));
+}
+
 onMounted(() => {
+  notifyCenter.on(NotifyType.NAVIGATE_TO_RECORD, handleNavigateToRecord);
   unsubscribeCloud = (window.electron.ipcRenderer.on as any)(
     IpcType.CLOUD_SYNC_EVENT,
     (payload: any) => {
@@ -86,6 +97,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  notifyCenter.off(NotifyType.NAVIGATE_TO_RECORD, handleNavigateToRecord);
   if (unsubscribeCloud) {
     unsubscribeCloud();
     unsubscribeCloud = null;

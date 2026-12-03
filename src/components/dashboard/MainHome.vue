@@ -16,7 +16,7 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, ComponentPublicInstance } from "vue";
+import { ref, ComponentPublicInstance, defineExpose } from "vue";
 import CreateView from "./CreateView.vue";
 import FilterView from "./FilterView.vue";
 import MonthSelect from "./MonthSelect.vue";
@@ -41,6 +41,17 @@ function handleMonthChanged(month: Month) {
 function handleFilterChanged(filter: Filter) {
   contentView.value?.onFilterChanged(filter);
 }
+
+async function navigateToRecord(id: number, date: string) {
+  const targetDate = new Date(date);
+  filterView.value?.jumpToDate(targetDate);
+  monthSelect.value?.selectMonth(targetDate);
+  await contentView.value?.jumpToRecord(id, date);
+}
+
+defineExpose({
+  navigateToRecord,
+});
 </script>
 
 <style scoped>

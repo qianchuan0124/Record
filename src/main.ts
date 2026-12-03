@@ -8,34 +8,6 @@ import { IpcType } from '@/models/IpcResponse'
 
 const app = createApp(App)
 
-const debounce = (fn: any, delay: any) => {
-    let timer: NodeJS.Timeout | null = null
-    return (...args: any[]) => {
-        if (timer) {
-            clearTimeout(timer)
-        }
-        timer = setTimeout(() => {
-            fn(...args)
-        }, delay)
-    }
-}
-
-const _ResizeObserver = window.ResizeObserver;
-window.ResizeObserver = class ResizeObserver extends _ResizeObserver {
-    constructor(callback: any) {
-        // 组件卸载后，Element Plus 仍可能执行延迟的 ResizeObserver 回调，
-        // 此时内部 ref 已为 null；过滤掉已全部脱离文档的观察批次。
-        const guarded = (entries: any[], observer: any) => {
-            const liveEntries = entries.filter((entry) => entry.target.isConnected);
-            if (liveEntries.length === 0) {
-                return;
-            }
-            callback(liveEntries, observer);
-        };
-        super(debounce(guarded, 200));
-    }
-}
-
 // 统一异常兜底：组件渲染/生命周期、全局异常、未处理 Promise 拒绝
 setupGlobalErrorHandlers(app)
 
