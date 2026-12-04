@@ -6,12 +6,13 @@ import { Record } from "@/models/Record";
 import { PayrollData, SalaryRecord, AnnualBonus, BudgetItem, PayrollSettings } from "@/models/Payroll";
 import { DepositBank, DepositData, DepositRecord } from "@/models/Deposit";
 import { BudgetSettings } from "@/models/Budget";
-import { presetByName } from "@/configs/BankPresets";
+import { presetByIcon, presetByName } from "@/configs/BankPresets";
 import { calcSalaryTax } from "@/utils/PayrollTax";
 import { IpcResponse, IpcType } from "@/models/IpcResponse";
 import fs from "fs/promises";
 import { ErrorType } from "./ErrorInfo";
 import { logError, logInfo } from "@/utils/Log";
+import { stableBankId, stableBonusId, stableBudgetId, stableCategoryId, stableDepositId, stableRecordId, stableSalaryId, stableUuid } from "@/utils/StableUUID";
 
 export const userDataPath = app.getPath('userData');
 export const dbPath = path.join(userDataPath, "records.db");
@@ -144,7 +145,9 @@ function openDatabase(): Promise<void> {
                                     return;
                                 }
                                 logInfo('Table "record" has been created.');
-                                resolve();
+                                // 新库同样要补齐 v2 同步列/触发器和唯一索引；
+                                // 否则首次安装后 syncUuid/updatedAt 等字段不存在。
+                                upgrateDatabase().then(resolve).catch(reject);
                             });
                         });
                     }
@@ -187,12 +190,14 @@ export async function reopenDatabase(): Promise<void> {
 }
 
 function execSql(sql: string): Promise<void> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         db.exec(sql, (err) => {
             if (err) {
                 logError("exec sql failed: " + err.message);
+                reject(err);
+            } else {
+                resolve();
             }
-            resolve();
         });
     });
 }
@@ -202,14 +207,15 @@ async function ensureColumn(table: string, column: string, definition: string): 
     if (rows.some((row) => row.name === column)) {
         return;
     }
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
         db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`, (err) => {
             if (err) {
                 logError(`Add ${table}.${column} failed: ` + err.message);
+                reject(err);
             } else {
                 logInfo(`${table}.${column} added.`);
+                resolve();
             }
-            resolve();
         });
     });
 }
@@ -218,14 +224,11 @@ async function migrateDepositBankKeys(): Promise<void> {
     await ensureColumn("deposit_record", "bankKey", "TEXT DEFAULT ''");
     await ensureColumn("deposit_record", "amount", "REAL NOT NULL DEFAULT 0");
     // 历史数据没有本金时，用 利息 / (利率 × 年限) 反推本金
-    await new Promise<void>((resolve) => {
-        db.run(
-            `UPDATE deposit_record
-             SET amount = ROUND(interest / (rate / 100.0 * years), 2)
-             WHERE amount = 0 AND interest > 0 AND rate > 0 AND years > 0`,
-            () => resolve()
-        );
-    });
+    await runDatabase(
+        `UPDATE deposit_record
+         SET amount = ROUND(interest / (rate / 100.0 * years), 2)
+         WHERE amount = 0 AND interest > 0 AND rate > 0 AND years > 0`
+    );
     const rows = await dbAll(
         `SELECT d.id AS id, d.bankId AS bankId, IFNULL(b.name, '') AS name
          FROM deposit_record d LEFT JOIN deposit_bank b ON b.id = d.bankId
@@ -235,9 +238,7 @@ async function migrateDepositBankKeys(): Promise<void> {
     for (const row of rows) {
         const preset = presetByName(row.name);
         const key = preset ? `b:${preset.icon}` : (row.bankId ? `c:${row.bankId}` : "");
-        await new Promise<void>((resolve) => {
-            db.run("UPDATE deposit_record SET bankKey = ? WHERE id = ?", [key, row.id], () => resolve());
-        });
+        await runDatabase("UPDATE deposit_record SET bankKey = ? WHERE id = ?", [key, row.id]);
     }
 
     // 内置银行信息保存在安装包内，不再作为同步数据保留
@@ -251,24 +252,310 @@ async function migrateDepositBankKeys(): Promise<void> {
             [`c:${bank.id}`]
         ) as { total: number };
         if (Number((used as { total: number }).total) === 0) {
-            await new Promise<void>((resolve) => {
-                // 内置银行不落库、不参与同步，迁移时直接移除历史记录
-                db.run("DELETE FROM deposit_bank WHERE id = ?", [bank.id], () => resolve());
-            });
+            // 内置银行不落库、不参与同步，迁移时直接移除历史记录
+            await runDatabase("DELETE FROM deposit_bank WHERE id = ?", [bank.id]);
         }
     }
 }
 
-function upgrateDatabase(): Promise<void> {
-    return (async () => {
+const SYNC_TABLES = [
+    { table: "record", key: "id", hasDeleted: true },
+    { table: "salary_record", key: "id", hasDeleted: true },
+    { table: "annual_bonus", key: "id", hasDeleted: true },
+    { table: "budget_item", key: "id", hasDeleted: true },
+    { table: "deposit_bank", key: "id", hasDeleted: true },
+    { table: "deposit_record", key: "id", hasDeleted: true },
+    { table: "app_setting", key: "key", hasDeleted: false },
+];
+
+const SQL_UUID = `upper(hex(randomblob(4))) || '-' || upper(hex(randomblob(2))) || '-4' || substr(upper(hex(randomblob(2))), 2) || '-' || substr('89AB', (abs(random()) % 4) + 1, 1) || substr(upper(hex(randomblob(2))), 2) || '-' || upper(hex(randomblob(6)))`;
+const SQL_NOW = "CAST(strftime('%s','now') AS INTEGER) * 1000";
+
+function uniqueSyncId(candidate: string, used: Set<string>, prefix: string, rowId: any): string {
+    let value = String(candidate || "");
+    if (!value || used.has(value)) {
+        value = stableUuid(`${prefix}|legacy-duplicate|${rowId}|${candidate || ""}`);
+    }
+    used.add(value);
+    return value;
+}
+
+async function normalizeSyncUuidCase(): Promise<void> {
+    for (const item of SYNC_TABLES) {
+        const keyColumn = item.key;
+        const rows = await dbAll(
+            `SELECT ${keyColumn} AS rowKey, syncUuid FROM ${item.table} WHERE syncUuid IS NOT NULL`,
+            []
+        ) as any[];
+        const used = new Map<string, any>();
+        for (const row of rows) {
+            const current = String(row.syncUuid || "");
+            const upper = current.toUpperCase();
+            if (!upper) {
+                // 空字符串会参与唯一索引；按行生成稳定 fallback，避免迁移卡死。
+                const fallback = stableUuid(`${item.table}|empty-sync-uid|${row.rowKey}`);
+                await runDatabase(
+                    `UPDATE ${item.table} SET syncUuid = ? WHERE ${keyColumn} = ?`,
+                    [fallback, row.rowKey]
+                );
+                used.set(fallback, row.rowKey);
+                continue;
+            }
+            if (used.has(upper) && String(used.get(upper)) !== String(row.rowKey)) {
+                const fallback = stableUuid(`${item.table}|case-collision|${row.rowKey}|${current}`);
+                await runDatabase(
+                    `UPDATE ${item.table} SET syncUuid = ? WHERE ${keyColumn} = ?`,
+                    [fallback, row.rowKey]
+                );
+                used.set(fallback, row.rowKey);
+            } else if (current !== upper) {
+                await runDatabase(
+                    `UPDATE ${item.table} SET syncUuid = ? WHERE ${keyColumn} = ?`,
+                    [upper, row.rowKey]
+                );
+                used.set(upper, row.rowKey);
+            } else {
+                used.set(upper, row.rowKey);
+            }
+        }
+    }
+}
+
+async function migrateSyncMetadata(): Promise<void> {
+    const now = Date.now();
+    const recordRows = await dbAll(
+        `SELECT id, date, amount, type, category, subCategory, remark, countInBudget, syncUuid, updatedAt, deletedAt, originPlatform, isDeleted
+         FROM record
+         WHERE syncUuid IS NULL OR updatedAt IS NULL OR originPlatform IS NULL OR (isDeleted = 1 AND deletedAt IS NULL)`,
+        []
+    ) as any[];
+    const recordUsed = new Set<string>();
+    for (const row of recordRows) {
+        const date = new Date(Number(row.date) || now);
+        const typeRaw = row.type === "收入" ? "income" : "expense";
+        const updatedAt = Number(row.updatedAt) || Number(row.date) || now;
+        const syncUuid = uniqueSyncId(row.syncUuid || stableRecordId({
+            date,
+            amount: Number(row.amount) || 0,
+            typeRaw,
+            category: String(row.category || ""),
+            subCategory: String(row.subCategory || ""),
+            remark: String(row.remark || ""),
+            countInBudget: Number(row.countInBudget === undefined || row.countInBudget === null ? 1 : row.countInBudget) !== 0,
+        }), recordUsed, "record", row.id);
+        await runDatabase(
+            "UPDATE record SET syncUuid = ?, updatedAt = ?, deletedAt = ?, originPlatform = ? WHERE id = ?",
+            [syncUuid, updatedAt, Number(row.isDeleted) === 1 ? (Number(row.deletedAt) || updatedAt) : null, row.originPlatform || "desktop", row.id]
+        );
+    }
+
+    const salaryRows = await dbAll(
+        `SELECT id, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, syncUuid, updatedAt, deletedAt, originPlatform, isDeleted
+         FROM salary_record
+         WHERE syncUuid IS NULL OR updatedAt IS NULL OR originPlatform IS NULL OR (isDeleted = 1 AND deletedAt IS NULL)`,
+        []
+    ) as any[];
+    const salaryUsed = new Set<string>();
+    for (const row of salaryRows) {
+        const date = new Date(Number(row.date) || now);
+        const updatedAt = Number(row.updatedAt) || Number(row.date) || now;
+        const syncUuid = uniqueSyncId(row.syncUuid || stableSalaryId({
+            date,
+            baseSalary: Number(row.baseSalary) || 0,
+            overtimePay: Number(row.overtimePay) || 0,
+            oneTimeBonus: Number(row.oneTimeBonus) || 0,
+            socialInsurance: Number(row.socialInsurance) || 0,
+            tax: Number(row.tax) || 0,
+            taxRate: Number(row.taxRate) || 0,
+        }), salaryUsed, "salary", row.id);
+        await runDatabase(
+            "UPDATE salary_record SET syncUuid = ?, updatedAt = ?, deletedAt = ?, originPlatform = ? WHERE id = ?",
+            [syncUuid, updatedAt, Number(row.isDeleted) === 1 ? (Number(row.deletedAt) || updatedAt) : null, row.originPlatform || "desktop", row.id]
+        );
+    }
+
+    const bonusRows = await dbAll(
+        `SELECT id, date, bonus, tax, taxRate, syncUuid, updatedAt, deletedAt, originPlatform, isDeleted
+         FROM annual_bonus
+         WHERE syncUuid IS NULL OR updatedAt IS NULL OR originPlatform IS NULL OR (isDeleted = 1 AND deletedAt IS NULL)`,
+        []
+    ) as any[];
+    const bonusUsed = new Set<string>();
+    for (const row of bonusRows) {
+        const date = new Date(Number(row.date) || now);
+        const updatedAt = Number(row.updatedAt) || Number(row.date) || now;
+        const syncUuid = uniqueSyncId(row.syncUuid || stableBonusId({
+            date,
+            bonus: Number(row.bonus) || 0,
+            tax: Number(row.tax) || 0,
+            taxRate: Number(row.taxRate) || 0,
+        }), bonusUsed, "bonus", row.id);
+        await runDatabase(
+            "UPDATE annual_bonus SET syncUuid = ?, updatedAt = ?, deletedAt = ?, originPlatform = ? WHERE id = ?",
+            [syncUuid, updatedAt, Number(row.isDeleted) === 1 ? (Number(row.deletedAt) || updatedAt) : null, row.originPlatform || "desktop", row.id]
+        );
+    }
+
+    const budgetRows = await dbAll(
+        `SELECT id, name, amount, syncUuid, updatedAt, deletedAt, originPlatform, isDeleted
+         FROM budget_item
+         WHERE syncUuid IS NULL OR updatedAt IS NULL OR originPlatform IS NULL OR (isDeleted = 1 AND deletedAt IS NULL)`,
+        []
+    ) as any[];
+    const budgetUsed = new Set<string>();
+    for (const row of budgetRows) {
+        const updatedAt = Number(row.updatedAt) || now;
+        const syncUuid = uniqueSyncId(row.syncUuid || stableBudgetId(String(row.name || ""), Number(row.amount) || 0), budgetUsed, "budget", row.id);
+        await runDatabase(
+            "UPDATE budget_item SET syncUuid = ?, updatedAt = ?, deletedAt = ?, originPlatform = ? WHERE id = ?",
+            [syncUuid, updatedAt, Number(row.isDeleted) === 1 ? (Number(row.deletedAt) || updatedAt) : null, row.originPlatform || "desktop", row.id]
+        );
+    }
+
+    const bankRows = await dbAll(
+        `SELECT id, name, syncUuid, updatedAt, deletedAt, originPlatform, isDeleted
+         FROM deposit_bank
+         WHERE syncUuid IS NULL OR updatedAt IS NULL OR originPlatform IS NULL OR (isDeleted = 1 AND deletedAt IS NULL)`,
+        []
+    ) as any[];
+    const bankUsed = new Set<string>();
+    for (const row of bankRows) {
+        const updatedAt = Number(row.updatedAt) || now;
+        const syncUuid = uniqueSyncId(row.syncUuid || stableBankId(String(row.name || "")), bankUsed, "bank", row.id);
+        await runDatabase(
+            "UPDATE deposit_bank SET syncUuid = ?, updatedAt = ?, deletedAt = ?, originPlatform = ? WHERE id = ?",
+            [syncUuid, updatedAt, Number(row.isDeleted) === 1 ? (Number(row.deletedAt) || updatedAt) : null, row.originPlatform || "desktop", row.id]
+        );
+    }
+
+    const depositRows = await dbAll(
+        `SELECT d.id, d.startDate, d.amount, d.years, d.rate, d.interest, d.sortOrder, d.bankKey,
+                COALESCE(b.name, '') AS bankName, d.syncUuid, d.updatedAt, d.deletedAt, d.originPlatform, d.isDeleted
+         FROM deposit_record d
+         LEFT JOIN deposit_bank b ON b.id = CASE
+             WHEN d.bankKey LIKE 'c:%' THEN CAST(substr(d.bankKey, 3) AS INTEGER)
+             ELSE d.bankId END
+         WHERE d.syncUuid IS NULL OR d.updatedAt IS NULL OR d.originPlatform IS NULL OR (d.isDeleted = 1 AND d.deletedAt IS NULL)`,
+        []
+    ) as any[];
+    const depositUsed = new Set<string>();
+    for (const row of depositRows) {
+        const startDate = new Date(Number(row.startDate) || now);
+        const updatedAt = Number(row.updatedAt) || Number(row.startDate) || now;
+        const bankKey = String(row.bankKey || "");
+        const preset = bankKey.startsWith("b:") ? presetByIcon(bankKey.slice(2)) : undefined;
+        const bankName = String(row.bankName || "").trim() || (preset ? preset.name : "");
+        const syncUuid = uniqueSyncId(row.syncUuid || stableDepositId({
+            bankName,
+            amount: Number(row.amount) || 0,
+            startDate,
+            years: Number(row.years) || 0,
+            rate: Number(row.rate) || 0,
+            interest: Number(row.interest) || 0,
+            order: Number(row.sortOrder) || 0,
+        }), depositUsed, "deposit", row.id);
+        await runDatabase(
+            "UPDATE deposit_record SET syncUuid = ?, updatedAt = ?, deletedAt = ?, originPlatform = ? WHERE id = ?",
+            [syncUuid, updatedAt, Number(row.isDeleted) === 1 ? (Number(row.deletedAt) || updatedAt) : null, row.originPlatform || "desktop", row.id]
+        );
+    }
+
+    const settings = await dbAll(
+        `SELECT key, updatedAt, originPlatform
+         FROM app_setting
+         WHERE syncUuid IS NULL OR updatedAt IS NULL OR originPlatform IS NULL`,
+        []
+    ) as any[];
+    const settingUsed = new Set<string>();
+    for (const row of settings) {
+        await runDatabase(
+            "UPDATE app_setting SET syncUuid = ?, updatedAt = ?, originPlatform = ? WHERE key = ?",
+            [uniqueSyncId(stableUuid(`setting|${row.key}`), settingUsed, "setting", row.key), Number(row.updatedAt) || now, row.originPlatform || "desktop", row.key]
+        );
+    }
+}
+
+async function installSyncTriggers(): Promise<void> {
+    for (const item of SYNC_TABLES) {
+        const key = `NEW.${item.key}`;
+        const oldKey = `OLD.${item.key}`;
+        const keyCondition = `${item.key} = ${key}`;
+        const deleteInsert = item.hasDeleted
+            ? `, deletedAt = CASE WHEN NEW.isDeleted = 1 AND NEW.deletedAt IS NULL THEN COALESCE(NEW.updatedAt, ${SQL_NOW}) ELSE NEW.deletedAt END`
+            : "";
+        await execSql(`
+            DROP TRIGGER IF EXISTS trg_${item.table}_sync_insert;
+            CREATE TRIGGER trg_${item.table}_sync_insert AFTER INSERT ON ${item.table}
+            WHEN NEW.syncUuid IS NULL OR NEW.updatedAt IS NULL OR NEW.originPlatform IS NULL
+            BEGIN
+                UPDATE ${item.table}
+                SET syncUuid = COALESCE(NEW.syncUuid, ${SQL_UUID}),
+                    updatedAt = COALESCE(NEW.updatedAt, ${SQL_NOW}),
+                    originPlatform = COALESCE(NEW.originPlatform, 'desktop')${deleteInsert}
+                WHERE ${keyCondition};
+            END;
+        `);
+        const updateGuard = item.hasDeleted
+            ? "AND (NEW.isDeleted IS NULL OR NEW.isDeleted = 0)"
+            : "";
+        await execSql(`
+            DROP TRIGGER IF EXISTS trg_${item.table}_sync_touch;
+            CREATE TRIGGER trg_${item.table}_sync_touch AFTER UPDATE ON ${item.table}
+            WHEN NEW.updatedAt IS OLD.updatedAt ${updateGuard}
+            BEGIN
+                UPDATE ${item.table} SET updatedAt = ${SQL_NOW} WHERE ${keyCondition};
+            END;
+        `);
+        if (item.hasDeleted) {
+            await execSql(`
+                DROP TRIGGER IF EXISTS trg_${item.table}_sync_deleted;
+                CREATE TRIGGER trg_${item.table}_sync_deleted AFTER UPDATE OF isDeleted ON ${item.table}
+                WHEN NEW.isDeleted IS NOT OLD.isDeleted
+                BEGIN
+                    UPDATE ${item.table}
+                    SET deletedAt = CASE WHEN NEW.isDeleted = 1 THEN COALESCE(NEW.deletedAt, ${SQL_NOW}) ELSE NULL END
+                    WHERE ${keyCondition};
+                END;
+            `);
+        }
+        await execSql(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${item.table}_sync_uuid ON ${item.table}(syncUuid) WHERE syncUuid IS NOT NULL;`);
+    }
+}
+
+async function migrateSyncSchema(): Promise<void> {
+    const definitions: { [key: string]: string } = {
+        syncUuid: "TEXT",
+        updatedAt: "INTEGER",
+        deletedAt: "INTEGER",
+        originPlatform: "TEXT",
+    };
+    for (const item of SYNC_TABLES) {
+        for (const [column, definition] of Object.entries(definitions)) {
+            if (item.table === "app_setting" && column === "deletedAt") {
+                continue;
+            }
+            await ensureColumn(item.table, column, definition);
+        }
+    }
+    await ensureColumn("deposit_bank", "colorHex", "TEXT DEFAULT ''");
+    await ensureColumn("deposit_bank", "sortOrder", "INTEGER DEFAULT 0");
+    await normalizeSyncUuidCase();
+    await migrateSyncMetadata();
+    await installSyncTriggers();
+}
+
+async function upgrateDatabase(): Promise<void> {
+    try {
         await execSql(createPayrollTableSql);
         await ensureColumn("salary_record", "taxManual", "BOOLEAN DEFAULT 0");
         await ensureColumn("record", "syncId", "INTEGER DEFAULT 0");
         await ensureColumn("record", "countInBudget", "BOOLEAN DEFAULT 1");
         await migrateDepositBankKeys();
-    })().catch((error) => {
+        await migrateSyncSchema();
+    } catch (error) {
         logError("upgrade database failed: " + error);
-    });
+        throw error;
+    }
 }
 
 export function databaseListen() {
@@ -1957,7 +2244,7 @@ async function replaceMobileCategories(items: any[]): Promise<number> {
             value: root.value,
             children: root.children,
         }));
-    await saveCustomCategory(JSON.stringify(result));
+    await saveCustomCategory(JSON.stringify({ category: { custom: result } }));
     let count = 0;
     for (const root of result) {
         count += 1;

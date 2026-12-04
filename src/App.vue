@@ -4,6 +4,7 @@
       <el-main>
         <Home></Home>
         <PendingBills />
+        <SyncV2Prompt />
       </el-main>
     </el-container>
   </div>
@@ -13,6 +14,7 @@
 import { onBeforeUnmount, onMounted } from "vue";
 import Home from "./components/MainHome.vue";
 import PendingBills from "./components/pending/PendingBills.vue";
+import SyncV2Prompt from "./components/settings/SyncV2Prompt.vue";
 import Color from "@/configs/Color.json";
 
 // 记录当前的输入方式：文本输入在鼠标点击和键盘 Tab 下需要不同的焦点反馈

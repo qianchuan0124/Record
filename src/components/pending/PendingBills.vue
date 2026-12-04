@@ -6,8 +6,8 @@
     :class="{ 'is-collapsed': fabCollapsed, 'is-left': fabEdge === 'left', 'is-dragging': fabDragging }"
     :style="fabStyle"
     type="button"
-    :title="fabCollapsed ? '展开待确认账单' : '打开待确认账单'"
-    :aria-label="fabCollapsed ? '展开待确认账单' : '打开待确认账单'"
+    title="打开待确认账单"
+    aria-label="打开待确认账单"
     @pointerdown="startFabDrag"
     @click="onFabClick"
   >
@@ -143,7 +143,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Bell, Delete, Plus, Warning } from "@element-plus/icons-vue";
 import L10n from "@/configs/L10n.json";
@@ -198,6 +198,69 @@ let panelOpenTimer: number | null = null;
 const FAB_EXPANDED_WIDTH = 136;
 const FAB_COLLAPSED_WIDTH = 40;
 const FAB_HEIGHT = 44;
+const FAB_STATE_KEY = "record.pending.fab-state.v1";
+let fabStateTimer: number | null = null;
+
+interface FabPersistedState {
+  x: number;
+  y: number;
+  collapsed: boolean;
+  edge: "left" | "right" | null;
+}
+
+function readFabState(): FabPersistedState | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(FAB_STATE_KEY) || "null");
+    if (!value || !Number.isFinite(Number(value.x)) || !Number.isFinite(Number(value.y))) {
+      return null;
+    }
+    const edge = value.edge === "left" || value.edge === "right" ? value.edge : null;
+    return {
+      x: Number(value.x),
+      y: Number(value.y),
+      collapsed: value.collapsed === true,
+      edge,
+    };
+  } catch (error) {
+    return null;
+  }
+}
+
+function persistFabStateNow() {
+  if (!fabPosition.value) {
+    return;
+  }
+  try {
+    localStorage.setItem(FAB_STATE_KEY, JSON.stringify({
+      x: fabPosition.value.x,
+      y: fabPosition.value.y,
+      collapsed: fabCollapsed.value,
+      edge: fabEdge.value,
+    }));
+  } catch (error) {
+    // 本地存储不可用时不影响悬浮按钮本身
+  }
+}
+
+function saveFabState() {
+  if (fabStateTimer) {
+    window.clearTimeout(fabStateTimer);
+  }
+  fabStateTimer = window.setTimeout(() => {
+    fabStateTimer = null;
+    persistFabStateNow();
+  }, 120);
+}
+
+const savedFabState = readFabState();
+if (savedFabState) {
+  fabPosition.value = { x: savedFabState.x, y: savedFabState.y };
+  fabCollapsed.value = savedFabState.collapsed;
+  fabEdge.value = savedFabState.edge;
+}
+
+watch([fabPosition, fabCollapsed, fabEdge], saveFabState, { deep: true });
+watch(items, () => nextTick(clampFabPosition));
 
 const panelStyle = computed(() => ({
   transform: `translate3d(${panelPosition.value.x}px, ${panelPosition.value.y}px, 0)`,
@@ -365,30 +428,7 @@ function onFabClick() {
     suppressFabClick = false;
     return;
   }
-  if (fabCollapsed.value) {
-    const edge = fabEdge.value;
-    fabCollapsed.value = false;
-    fabEdge.value = null;
-    nextTick(() => {
-      if (!fabPosition.value) {
-        return;
-      }
-      const maxX = Math.max(8, window.innerWidth - FAB_EXPANDED_WIDTH - 8);
-      fabPosition.value = {
-        x: edge === "left" ? 8 : maxX,
-        y: fabPosition.value.y,
-      };
-      clampFabPosition();
-    });
-    cancelPanelOpenTimer();
-    panelOpenTimer = window.setTimeout(() => {
-      panelOpenTimer = null;
-      if (!fabCollapsed.value && items.value.length > 0) {
-        openPanel();
-      }
-    }, 220);
-    return;
-  }
+  // 无论当前是收起还是展开形态，点击都直接打开面板。
   openPanel();
 }
 
@@ -664,6 +704,7 @@ let unsubscribe: (() => void) | null = null;
 onMounted(() => {
   loadPending();
   categoryOptions.value = getCategories();
+  nextTick(clampFabPosition);
   unsubscribe = window.electron.ipcRenderer.on(IpcType.PENDING_BILLS_EVENT, (payload: any) => {
     // 本地还有未落盘编辑时，不用文件广播覆盖当前输入。
     if (localDirty || saveTimer || confirming.value) {
@@ -678,6 +719,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (fabStateTimer) {
+    window.clearTimeout(fabStateTimer);
+    fabStateTimer = null;
+  }
+  persistFabStateNow();
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;

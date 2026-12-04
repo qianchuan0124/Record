@@ -85,12 +85,21 @@ onMounted(() => {
   unsubscribeCloud = (window.electron.ipcRenderer.on as any)(
     IpcType.CLOUD_SYNC_EVENT,
     (payload: any) => {
-      if (payload && payload.type === "restore" && payload.auto) {
+      if (!payload || payload.status !== "success") {
+        return;
+      }
+      if (payload.type === "restore" && payload.auto) {
         if (payload.category_restored) {
           updateCurrentCategory();
         }
         notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
         ElMessage.success(L10n.auto_restore_notice);
+        return;
+      }
+      // v2 合并会先写入无冲突数据，冲突选择后再写入剩余字段；两者都要刷新列表。
+      if (payload.type === "merge" || payload.type === "resolve" || payload.type === "overwrite") {
+        notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
+        updateCurrentCategory();
       }
     }
   );

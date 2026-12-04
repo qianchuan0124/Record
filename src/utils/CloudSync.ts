@@ -28,6 +28,8 @@ import {
     importMobileBackupData,
 } from "@/db/Database";
 import { logError, logInfo } from "./Log";
+import { writeV2Files, SyncV2Payload } from "./SyncV2";
+import { applyV2ConflictResolutions, mergeV2Payload, mergeV2PayloadWithConflicts, overwriteV2Payload, previewV2Payload, SyncConflict, SyncMergeReport } from "./SyncV2Merge";
 
 const SYNC_SUBDIR = "记账清单";
 const SNAPSHOT_PREFIX = "record_";
@@ -72,6 +74,7 @@ interface CloudSyncSettings {
     lastSyncedTs: number;
     autoBackup: boolean;
     autoSync: boolean;
+    autoMerge: boolean;
 }
 
 interface DataCounts {
@@ -121,6 +124,7 @@ const defaultSettings: CloudSyncSettings = {
     lastSyncedTs: 0,
     autoBackup: false,
     autoSync: false,
+    autoMerge: false,
 };
 
 let listenersRegistered = false;
@@ -152,6 +156,8 @@ function readSettings(): CloudSyncSettings {
             lastSyncedTs: Number(parsed.lastSyncedTs) || parseDateTime(parsed.lastTime),
             autoBackup: parsed.autoBackup === true,
             autoSync: parsed.autoSync === true,
+            // 自动同步已包含自动合并；旧配置里的 autoMerge 不再独立生效。
+            autoMerge: parsed.autoSync === true,
         };
     } catch (error) {
         return { ...defaultSettings };
@@ -359,12 +365,88 @@ function closeConnection(conn: sqlite3.Database): Promise<void> {
     return new Promise((resolve) => conn.close(() => resolve()));
 }
 
+function categoryTreeFromFile(file: string): any[] | null {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (Array.isArray(parsed)) {
+            return parsed;
+        }
+        if (parsed && parsed.category && Array.isArray(parsed.category.custom)) {
+            return parsed.category.custom;
+        }
+        if (parsed && Array.isArray(parsed.default)) {
+            return parsed.default;
+        }
+        return null;
+    } catch (error) {
+        return null;
+    }
+}
+
+function writeCategorySidecar(source: string, target: string) {
+    const tree = categoryTreeFromFile(source);
+    // 先写临时文件再 rename，避免启动时原地迁移历史侧车被中断后损坏。
+    const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    try {
+        if (!tree) {
+            // 源文件异常时保留原样，避免备份流程把分类文件写空。
+            fs.copyFileSync(source, temp);
+        } else {
+            // 同时写桌面端 category.custom 和移动端 .db 导入读取的 default 别名。
+            const payload = {
+                default: tree,
+                category: { custom: tree },
+            };
+            fs.writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
+        }
+        fs.renameSync(temp, target);
+    } finally {
+        try {
+            if (fs.existsSync(temp)) {
+                fs.unlinkSync(temp);
+            }
+        } catch (error) {
+            // 清理临时文件失败不影响已完成的替换
+        }
+    }
+}
+
+function normalizeCategorySidecars(folder: string) {
+    let entries: string[] = [];
+    try {
+        entries = fs.readdirSync(folder);
+    } catch (error) {
+        return;
+    }
+    for (const name of entries) {
+        if (!name.endsWith(CATEGORY_SUFFIX)) {
+            continue;
+        }
+        const file = path.join(folder, name);
+        try {
+            const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (parsed && Array.isArray(parsed.default) && parsed.category && Array.isArray(parsed.category.custom)) {
+                continue;
+            }
+            if (categoryTreeFromFile(file)) {
+                writeCategorySidecar(file, file);
+            }
+        } catch (error) {
+            // 损坏的旧侧车不阻断启动，也不覆盖原始文件。
+        }
+    }
+}
+
 function countCustomCategories(file: string): number {
     try {
         const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-        const customs = parsed && parsed.category && Array.isArray(parsed.category.custom)
-            ? parsed.category.custom
-            : [];
+        const customs = Array.isArray(parsed)
+            ? parsed
+            : parsed && parsed.category && Array.isArray(parsed.category.custom)
+                ? parsed.category.custom
+                : parsed && Array.isArray(parsed.default)
+                    ? parsed.default
+                    : [];
         let total = 0;
         const walk = (nodes: any[]) => {
             for (const node of nodes) {
@@ -775,7 +857,7 @@ async function createSnapshotInternal(force: boolean, mode: SnapshotMode): Promi
         if (isFile(customCategoryPath)) {
             const target = path.join(folder, categorySidecar(name));
             const categoryTemp = path.join(folder, `.${categorySidecar(name)}.part`);
-            await fsp.copyFile(customCategoryPath, categoryTemp);
+            writeCategorySidecar(customCategoryPath, categoryTemp);
             fs.renameSync(categoryTemp, target);
             hasCategory = true;
         }
@@ -793,6 +875,12 @@ async function createSnapshotInternal(force: boolean, mode: SnapshotMode): Promi
         };
         writeManifest(folder, manifest);
         pruneSnapshots(folder);
+        try {
+            const v2 = await writeV2Files(folder);
+            logInfo(`v2 snapshot written: ${v2.stateFile}, ${v2.backupFile}`);
+        } catch (v2Error) {
+            logError("write v2 snapshot failed: " + v2Error);
+        }
     } catch (error) {
         try {
             fs.unlinkSync(tempFile);
@@ -893,6 +981,10 @@ function readMobileBackup(file: string): MobileBackupItem | null {
         const stat = fs.statSync(file);
         const raw = fs.readFileSync(file, "utf8");
         const parsed = JSON.parse(raw);
+        // v2 JSON 是可合并状态/快照，不是移动端 v1 备份；避免被当成整库导入。
+        if (Number(parsed.schemaVersion) >= 2 || parsed.platform === "desktop") {
+            return null;
+        }
         const records = Array.isArray(parsed.records) ? parsed.records : [];
         const salaries = Array.isArray(parsed.salaries) ? parsed.salaries : [];
         const bonuses = Array.isArray(parsed.bonuses) ? parsed.bonuses : [];
@@ -957,6 +1049,189 @@ export function importMobileBackup(file: string): Promise<any> {
         notifyCloudSyncCompleted();
         return { ...result, local_backup: localBackup };
     });
+}
+
+export interface V2SnapshotItem {
+    snapshot: string;
+    device_id: string;
+    device_label: string;
+    platform: string;
+    created_at: string;
+    created_ts: number;
+    record_count: number;
+    counts: DataCounts;
+    category_count: number;
+    tombstone_count: number;
+    size: number;
+    is_mine: boolean;
+    has_conflicts: boolean;
+    conflict_count: number;
+}
+
+function v2ScanFolders(): string[] {
+    const folders = [syncFolder(), baseDir()].filter((value) => value && isDirectory(value));
+    return Array.from(new Set(folders));
+}
+
+function resolveV2File(name: string): string {
+    for (const folder of v2ScanFolders()) {
+        const file = path.join(folder, name);
+        if (isFile(file)) {
+            return file;
+        }
+    }
+    return "";
+}
+
+export async function listV2Snapshots(includeConflicts = true): Promise<V2SnapshotItem[]> {
+    const folders = v2ScanFolders();
+    if (folders.length === 0) {
+        return [];
+    }
+    const ownId = deviceId();
+    const result: V2SnapshotItem[] = [];
+    const seen = new Set<string>();
+    for (const folder of folders) {
+        for (const name of fs.readdirSync(folder)) {
+        if (seen.has(name) || !/^record-(state|backup)-.*\.json$/i.test(name)) {
+            continue;
+        }
+        const file = path.join(folder, name);
+        try {
+            const stat = fs.statSync(file);
+            const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as SyncV2Payload;
+            if (!parsed || Number(parsed.schemaVersion) < 2 || !parsed.deviceID) {
+                continue;
+            }
+            const created = parsed.createdAt ? new Date(parsed.createdAt) : stat.mtime;
+            const mine = String(parsed.deviceID || "") === ownId;
+            let hasConflicts = false;
+            let conflictCount = 0;
+            if (includeConflicts && !mine && name.indexOf("record-state-") === 0) {
+                try {
+                    const report = await previewV2Payload(parsed);
+                    conflictCount = report.conflicts.length;
+                    hasConflicts = conflictCount > 0;
+                } catch (error) {
+                    // 预览失败不影响版本列表；进入合并时再做严格校验。
+                }
+            }
+            const counts: DataCounts = {
+                record: Array.isArray(parsed.records) ? parsed.records.length : 0,
+                salary: Array.isArray(parsed.salaries) ? parsed.salaries.length : 0,
+                bonus: Array.isArray(parsed.bonuses) ? parsed.bonuses.length : 0,
+                budget: Array.isArray(parsed.budgets) ? parsed.budgets.length : 0,
+                deposit: Array.isArray(parsed.deposits) ? parsed.deposits.length : 0,
+                category: Array.isArray(parsed.categories) ? parsed.categories.length : 0,
+            };
+            result.push({
+                snapshot: name,
+                device_id: String(parsed.deviceID || ""),
+                device_label: String(parsed.device || parsed.deviceID || "其他设备"),
+                platform: String(parsed.platform || "ios"),
+                created_at: formatDateTime(isNaN(created.getTime()) ? stat.mtime : created),
+                created_ts: Math.floor((isNaN(created.getTime()) ? stat.mtime : created).getTime() / 1000),
+                record_count: counts.record,
+                counts,
+                category_count: counts.category,
+                tombstone_count: Array.isArray(parsed.tombstones) ? parsed.tombstones.length : 0,
+                size: stat.size,
+                is_mine: mine,
+                has_conflicts: hasConflicts,
+                conflict_count: conflictCount,
+            });
+        } catch (error) {
+            continue;
+        }
+        seen.add(name);
+        }
+    }
+    result.sort((left, right) => right.created_ts - left.created_ts);
+    return result;
+}
+
+export async function previewV2Snapshot(snapshot: string): Promise<{ report: SyncMergeReport }> {
+    const name = path.basename(String(snapshot || ""));
+    if (!/^record-(state|backup)-.*\.json$/i.test(name)) {
+        throw new CloudSyncError("不是 v2 同步文件");
+    }
+    const file = resolveV2File(name);
+    if (!file) {
+        throw new CloudSyncError("v2 同步文件不存在或尚未下载");
+    }
+    let remote: SyncV2Payload;
+    try {
+        remote = JSON.parse(fs.readFileSync(file, "utf8")) as SyncV2Payload;
+    } catch (error) {
+        throw new CloudSyncError("v2 同步文件读取失败");
+    }
+    if (!remote || Number(remote.schemaVersion) < 2 || !remote.deviceID) {
+        throw new CloudSyncError("不是可合并的 v2 快照；旧版移动端备份请使用整库恢复");
+    }
+    return { report: await previewV2Payload(remote) };
+}
+
+export async function mergeV2Snapshot(snapshot: string, conflicts: SyncConflict[] = [], choices: { [key: string]: boolean } = {}): Promise<{ report: SyncMergeReport; local_backup: string }> {
+    const name = path.basename(String(snapshot || ""));
+    if (!/^record-(state|backup)-.*\.json$/i.test(name)) {
+        throw new CloudSyncError("不是 v2 同步文件");
+    }
+    const file = resolveV2File(name);
+    if (!file) {
+        throw new CloudSyncError("v2 同步文件不存在或尚未下载");
+    }
+    let remote: SyncV2Payload;
+    try {
+        remote = JSON.parse(fs.readFileSync(file, "utf8")) as SyncV2Payload;
+    } catch (error) {
+        throw new CloudSyncError("v2 同步文件读取失败");
+    }
+    if (!remote || Number(remote.schemaVersion) < 2 || !remote.deviceID) {
+        throw new CloudSyncError("不是可合并的 v2 快照；旧版移动端备份请使用整库恢复");
+    }
+    const localBackup = await backupLocalBeforeRestore();
+    const report = conflicts.length > 0
+        ? await mergeV2PayloadWithConflicts(remote, conflicts, choices)
+        : await mergeV2Payload(remote);
+    logInfo("v2 merge completed: " + name + ", conflicts=" + report.conflicts.length + ", resolved=" + conflicts.length);
+    notifyCloudSyncCompleted();
+    broadcast({ type: "merge", status: "success", snapshot: name, report });
+    return { report, local_backup: localBackup };
+}
+
+export async function overwriteV2Snapshot(snapshot: string): Promise<{ report: SyncMergeReport; local_backup: string }> {
+    const name = path.basename(String(snapshot || ""));
+    if (!/^record-(state|backup)-.*\.json$/i.test(name)) {
+        throw new CloudSyncError("不是 v2 同步文件");
+    }
+    const file = resolveV2File(name);
+    if (!file) {
+        throw new CloudSyncError("v2 同步文件不存在或尚未下载");
+    }
+    let remote: SyncV2Payload;
+    try {
+        remote = JSON.parse(fs.readFileSync(file, "utf8")) as SyncV2Payload;
+    } catch (error) {
+        throw new CloudSyncError("v2 同步文件读取失败");
+    }
+    if (!remote || Number(remote.schemaVersion) < 2 || !remote.deviceID) {
+        throw new CloudSyncError("不是可合并的 v2 快照；旧版移动端备份请使用整库恢复");
+    }
+    const localBackup = await backupLocalBeforeRestore();
+    const report = await overwriteV2Payload(remote);
+    logInfo("v2 overwrite completed: " + name);
+    notifyCloudSyncCompleted();
+    broadcast({ type: "overwrite", status: "success", snapshot: name, report });
+    return { report, local_backup: localBackup };
+}
+
+export async function resolveV2Conflicts(conflicts: SyncConflict[], choices: { [key: string]: boolean }): Promise<number> {
+    const applied = await applyV2ConflictResolutions(conflicts, choices || {});
+    if (applied > 0) {
+        notifyCloudSyncCompleted();
+        broadcast({ type: "resolve", status: "success", applied });
+    }
+    return applied;
 }
 
 export async function listSnapshots(): Promise<CloudSnapshotItem[]> {
@@ -1190,6 +1465,7 @@ export interface CloudSyncStatus {
     platform: string;
     autoBackup: boolean;
     autoSync: boolean;
+    autoMerge: boolean;
     counts: DataCounts;
     folder: string;
     detected: boolean;
@@ -1231,6 +1507,7 @@ export async function cloudSyncStatus(): Promise<CloudSyncStatus> {
         platform: process.platform,
         autoBackup: settings.autoBackup,
         autoSync: settings.autoSync,
+        autoMerge: settings.autoMerge,
         folder,
         detected: !!settings.dir || detectedDirs().length > 0,
         available,
@@ -1290,12 +1567,12 @@ let autoTimer: ReturnType<typeof setInterval> | null = null;
 let autoBusy = false;
 let pendingBackupAt = 0;
 let firstAutoTick = true;
-let autoSyncRetryAt = 0;
 
 /**
  * 自动备份/同步：
  * - 数据变更后延迟 1 分钟自动备份（每台机器保留 2 份手动 + 3 份自动）
- * - 本地干净且云端出现更新的快照时，自动拉取最新一份
+ * - 本地干净且自动同步开启时，周期性通知渲染进程检查 v2 record-state-*；
+ *   不再自动整库恢复旧 .db 快照，避免覆盖字段级合并结果。
  */
 export function startCloudAutoSync() {
     if (autoTimer) {
@@ -1362,32 +1639,9 @@ async function autoTick() {
     if (!settings.autoSync) {
         return;
     }
-
-    // 本地干净，检查云端是否有更新的快照（以最新时间为准）
-    if (Date.now() < autoSyncRetryAt) {
-        return;
-    }
-    const manifest = readManifest(folder);
-    if (!manifest || manifest.snapshot === settings.lastSnapshot) {
-        return;
-    }
-    const latestTs = Number(manifest.created_ts) || 0;
-    if (latestTs <= (Number(settings.lastSyncedTs) || 0)) {
-        return;
-    }
-    if (!isFile(path.join(folder, manifest.snapshot))) {
-        return;
-    }
-
-    autoBusy = true;
-    try {
-        await enqueueSnapshotTask(() => restoreSnapshotInternal(manifest.snapshot, true));
-    } catch (error) {
-        logError("auto sync failed:" + error);
-        autoSyncRetryAt = Date.now() + 5 * 60 * 1000;
-    } finally {
-        autoBusy = false;
-    }
+    // 自动同步只负责触发 v2 检查；具体预览/冲突 UI 交给 SyncV2Prompt。
+    // 关闭自动同步后这里不会发送事件，渲染进程也不会扫描远端。
+    broadcast({ type: "v2-check" });
 }
 
 export function cloudSyncListeners() {
@@ -1446,13 +1700,59 @@ export function cloudSyncListeners() {
         }
     });
 
+    ipcMain.handle(IpcType.CLOUD_SYNC_V2_SNAPSHOTS, async (event, includeConflicts) => {
+        try {
+            return ok(await listV2Snapshots(includeConflicts !== false));
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_PREVIEW_V2, async (event, snapshot) => {
+        try {
+            return ok(await previewV2Snapshot(String(snapshot || "")));
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_MERGE_V2, async (event, snapshot, conflicts, choices) => {
+        try {
+            return ok(await mergeV2Snapshot(
+                String(snapshot || ""),
+                Array.isArray(conflicts) ? conflicts : [],
+                choices && typeof choices === "object" ? choices : {}
+            ));
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_OVERWRITE_V2, async (event, snapshot) => {
+        try {
+            return ok(await overwriteV2Snapshot(String(snapshot || "")));
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_RESOLVE_V2, async (event, conflicts, choices) => {
+        try {
+            return ok(await resolveV2Conflicts(conflicts, choices || {}));
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
     ipcMain.handle(IpcType.CLOUD_SYNC_SETTINGS, async (event, patch) => {
         try {
             const source = patch && typeof patch === "object" ? patch : {};
             const current = readSettings();
+            const autoSync = "autoSync" in source ? source.autoSync === true : current.autoSync;
             writeSettings({
                 autoBackup: "autoBackup" in source ? source.autoBackup === true : current.autoBackup,
-                autoSync: "autoSync" in source ? source.autoSync === true : current.autoSync,
+                autoSync,
+                autoMerge: autoSync,
             });
             pendingBackupAt = 0;
             void autoTick();
@@ -1478,5 +1778,9 @@ export function cloudSyncListeners() {
         }
     });
 
+    const sidecarFolder = syncFolder();
+    if (sidecarFolder && isDirectory(sidecarFolder)) {
+        normalizeCategorySidecars(sidecarFolder);
+    }
     startCloudAutoSync();
 }

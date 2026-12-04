@@ -85,74 +85,102 @@
     <el-dialog
       v-model="syncVisible"
       :title="L10n.select_version_title"
-      width="1080"
+      :width="dialogWidth"
       align-center
       class="sync-dialog">
-      <el-table
-        :data="versions"
-        row-key="key"
-        :current-row-key="selectedVersion ? selectedVersion.key : ''"
-        highlight-current-row
-        :empty-text="L10n.no_snapshots"
-        @current-change="onSelectVersion">
-        <el-table-column :label="L10n.version" width="168">
+      <div class="sync-list-shell">
+        <el-skeleton v-if="syncLoading" :rows="8" animated class="sync-skeleton" />
+        <el-table
+          v-else
+          :data="versions"
+          row-key="key"
+          :current-row-key="selectedVersion ? selectedVersion.key : ''"
+          height="100%"
+          highlight-current-row
+          :empty-text="L10n.no_snapshots"
+          @current-change="onSelectVersion">
+        <el-table-column :label="L10n.version" min-width="160">
           <template #default="{ row }">
-            <span>{{ row.kind === "local" ? L10n.local_version : row.created_at }}</span>
-            <el-tag
-              v-if="row.kind === 'cloud'"
-              size="small"
-              class="mode-tag"
-              :type="row.mode === 'auto' ? 'info' : 'primary'">
-              {{ row.mode === "auto" ? L10n.auto_backup_tag : L10n.manual_backup_tag }}
-            </el-tag>
-            <el-tag v-else-if="row.kind === 'mobile'" size="small" class="mode-tag" type="warning">
-              {{ L10n.mobile_backup_tag }}
-            </el-tag>
+            <div class="version-cell">
+              <span class="version-date">{{ row.kind === "local" ? L10n.local_version : row.created_at }}</span>
+              <div v-if="row.kind !== 'local'" class="version-tags">
+                <el-tag
+                  v-if="row.kind === 'cloud'"
+                  size="small"
+                  class="mode-tag"
+                  :type="row.mode === 'auto' ? 'info' : 'primary'">
+                  {{ row.mode === "auto" ? L10n.auto_backup_tag : L10n.manual_backup_tag }}
+                </el-tag>
+                <el-tag v-else-if="row.kind === 'mobile'" size="small" class="mode-tag" type="warning">
+                  {{ L10n.mobile_backup_tag }}
+                </el-tag>
+                <el-tag v-else-if="row.kind === 'v2'" size="small" class="mode-tag" type="success">
+                  {{ L10n.v2_backup_tag }}
+                </el-tag>
+                <el-tag v-if="row.kind === 'v2' && row.has_conflicts" size="small" class="mode-tag" type="danger">
+                  {{ L10n.v2_has_conflict }}
+                </el-tag>
+              </div>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.device" width="136">
+        <el-table-column :label="L10n.device" min-width="96">
           <template #default="{ row }">{{ row.device_label }}</template>
         </el-table-column>
-        <el-table-column :label="L10n.record_count" width="92" align="center">
+        <el-table-column :label="L10n.record_count" width="96" align="center" class-name="count-column" show-overflow-tooltip>
           <template #default="{ row }">
-            <span>{{ row.counts ? row.counts.record : "-" }}</span>
-            <span v-if="diffOf(row, 'record')" class="count-diff">{{ diffOf(row, "record") }}</span>
+            <span class="count-cell">
+              <span>{{ row.kind === "v2" ? row.record_count : row.counts ? row.counts.record : "-" }}</span>
+              <span v-if="diffOf(row, 'record')" class="count-diff">{{ diffOf(row, "record") }}</span>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.salary" width="78" align="center">
+        <el-table-column :label="L10n.salary" width="76" align="center" class-name="count-column" show-overflow-tooltip>
           <template #default="{ row }">
-            <span>{{ row.counts ? row.counts.salary : "-" }}</span>
-            <span v-if="diffOf(row, 'salary')" class="count-diff">{{ diffOf(row, "salary") }}</span>
+            <span class="count-cell">
+              <span>{{ row.counts ? row.counts.salary : "-" }}</span>
+              <span v-if="diffOf(row, 'salary')" class="count-diff">{{ diffOf(row, "salary") }}</span>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.annual_bonus" width="88" align="center">
+        <el-table-column :label="L10n.annual_bonus" width="80" align="center" class-name="count-column" show-overflow-tooltip>
           <template #default="{ row }">
-            <span>{{ row.counts ? row.counts.bonus : "-" }}</span>
-            <span v-if="diffOf(row, 'bonus')" class="count-diff">{{ diffOf(row, "bonus") }}</span>
+            <span class="count-cell">
+              <span>{{ row.counts ? row.counts.bonus : "-" }}</span>
+              <span v-if="diffOf(row, 'bonus')" class="count-diff">{{ diffOf(row, "bonus") }}</span>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.budget" width="76" align="center">
+        <el-table-column :label="L10n.budget" width="74" align="center" class-name="count-column" show-overflow-tooltip>
           <template #default="{ row }">
-            <span>{{ row.counts ? row.counts.budget : "-" }}</span>
-            <span v-if="diffOf(row, 'budget')" class="count-diff">{{ diffOf(row, "budget") }}</span>
+            <span class="count-cell">
+              <span>{{ row.counts ? row.counts.budget : "-" }}</span>
+              <span v-if="diffOf(row, 'budget')" class="count-diff">{{ diffOf(row, "budget") }}</span>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.deposit" width="76" align="center">
+        <el-table-column :label="L10n.deposit" width="74" align="center" class-name="count-column" show-overflow-tooltip>
           <template #default="{ row }">
-            <span>{{ row.counts ? row.counts.deposit : "-" }}</span>
-            <span v-if="diffOf(row, 'deposit')" class="count-diff">{{ diffOf(row, "deposit") }}</span>
+            <span class="count-cell">
+              <span>{{ row.counts ? row.counts.deposit : "-" }}</span>
+              <span v-if="diffOf(row, 'deposit')" class="count-diff">{{ diffOf(row, "deposit") }}</span>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.category" width="76" align="center">
+        <el-table-column :label="L10n.category" width="74" align="center" class-name="count-column" show-overflow-tooltip>
           <template #default="{ row }">
-            <span>{{ row.counts ? row.counts.category : "-" }}</span>
-            <span v-if="diffOf(row, 'category')" class="count-diff">{{ diffOf(row, "category") }}</span>
+            <span class="count-cell">
+              <span>{{ row.counts ? row.counts.category : "-" }}</span>
+              <span v-if="diffOf(row, 'category')" class="count-diff">{{ diffOf(row, "category") }}</span>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column :label="L10n.size" width="80">
-          <template #default="{ row }">{{ formatSize(row.size) }}</template>
+        <el-table-column :label="L10n.size" width="80" class-name="nowrap-column">
+          <template #default="{ row }">
+            <span class="nowrap-value">{{ formatSize(row.size) }}</span>
+          </template>
         </el-table-column>
-        <el-table-column width="110">
+        <el-table-column width="72">
           <template #default="{ row }">
             <el-tag v-if="row.kind === 'local'" size="small" type="info">
               {{ L10n.current }}
@@ -165,7 +193,8 @@
             </el-tag>
           </template>
         </el-table-column>
-      </el-table>
+        </el-table>
+      </div>
       <div class="count-tip">{{ L10n.sync_count_diff_tip }}</div>
       <el-alert
         class="sync-alert"
@@ -179,7 +208,7 @@
           <el-button
             type="primary"
             :loading="syncing"
-            :disabled="!canSync"
+            :disabled="!canSync || syncLoading"
             @click="confirmSync">
             {{ actionText }}
           </el-button>
@@ -207,14 +236,16 @@ import {
   fetchCloudSnapshots,
   fetchCloudSyncStatus,
   fetchMobileBackups,
+  fetchV2Snapshots,
   formatSize,
   importMobileBackup,
   openCloudSyncDir,
   restoreCloudSnapshot,
   updateCloudSyncSettings,
+  V2SnapshotItem,
 } from "./CloudSyncManager";
 
-type SyncVersionKind = "local" | "cloud" | "mobile";
+type SyncVersionKind = "local" | "cloud" | "mobile" | "v2";
 
 interface SyncVersion {
   key: string;
@@ -230,12 +261,17 @@ interface SyncVersion {
   is_latest: boolean;
   snapshot: string;
   file?: string;
+  has_conflicts?: boolean;
+  conflict_count?: number;
 }
 
 const status = ref<CloudSyncStatus | null>(null);
+const viewportWidth = ref(window.innerWidth);
+const dialogWidth = computed(() => `${Math.min(1080, Math.max(640, viewportWidth.value - 32))}px`);
 const syncing = ref(false);
 const autoSaving = ref(false);
 const syncVisible = ref(false);
+const syncLoading = ref(false);
 const versions = ref<SyncVersion[]>([]);
 const selectedVersion = ref<SyncVersion | null>(null);
 let unsubscribe: (() => void) | null = null;
@@ -259,7 +295,10 @@ const actionText = computed(() => {
     return L10n.sync_to_local;
   }
   if (selectedVersion.value && selectedVersion.value.kind === "mobile") {
-    return L10n.import_mobile_backup;
+    return L10n.sync_to_local;
+  }
+  if (selectedVersion.value && selectedVersion.value.kind === "v2") {
+    return L10n.sync_to_local;
   }
   return L10n.sync_to_cloud;
 });
@@ -270,6 +309,9 @@ const actionTip = computed(() => {
   }
   if (selectedVersion.value && selectedVersion.value.kind === "mobile") {
     return L10n.import_mobile_tip;
+  }
+  if (selectedVersion.value && selectedVersion.value.kind === "v2") {
+    return L10n.sync_to_v2_tip;
   }
   return L10n.sync_to_cloud_tip;
 });
@@ -340,6 +382,24 @@ function toMobileVersion(item: MobileBackupItem): SyncVersion {
   };
 }
 
+function toV2Version(item: V2SnapshotItem): SyncVersion {
+  return {
+    key: `v2:${item.snapshot}`,
+    kind: "v2",
+    created_at: item.created_at,
+    created_ts: item.created_ts,
+    device_label: item.is_mine ? L10n.this_device : item.device_label,
+    record_count: item.record_count,
+    counts: item.counts,
+    size: item.size,
+    downloaded: true,
+    is_latest: false,
+    snapshot: item.snapshot,
+    has_conflicts: item.has_conflicts === true,
+    conflict_count: item.conflict_count || 0,
+  };
+}
+
 async function toggleAuto(key: "autoBackup" | "autoSync", value: boolean) {
   if (!status.value) {
     return;
@@ -352,6 +412,7 @@ async function toggleAuto(key: "autoBackup" | "autoSync", value: boolean) {
   autoSaving.value = true;
   try {
     status.value = await updateCloudSyncSettings(patch);
+    window.dispatchEvent(new Event("record-sync-settings-changed"));
     ElMessage.success(L10n.auto_setting_saved);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : L10n.unknown_error);
@@ -363,22 +424,30 @@ async function toggleAuto(key: "autoBackup" | "autoSync", value: boolean) {
 
 async function openSync() {
   syncVisible.value = true;
+  syncLoading.value = true;
+  versions.value = [];
   const local = localVersion();
   selectedVersion.value = local;
-  versions.value = [local];
   try {
-    const [snapshots, mobileBackups] = await Promise.all([
+    const [snapshots, mobileBackups, v2Snapshots] = await Promise.all([
       fetchCloudSnapshots(),
       fetchMobileBackups(),
+      fetchV2Snapshots(),
     ]);
-    const remote = [...snapshots.map(toVersion), ...mobileBackups.map(toMobileVersion)]
-      .sort((left, right) => right.created_ts - left.created_ts);
+    const remote = [
+      ...snapshots.map(toVersion),
+      ...mobileBackups.map(toMobileVersion),
+      // 自己的 record-state 不需要同步，但自己的历史 record-backup 允许恢复。
+      ...v2Snapshots.filter((item) => !item.is_mine || item.snapshot.indexOf("record-backup-") === 0).map(toV2Version),
+    ].sort((left, right) => right.created_ts - left.created_ts);
     const list = [localVersion(), ...remote];
     versions.value = list;
     selectedVersion.value = list[0];
   } catch (error) {
     logError("fetch cloud snapshots failed:" + error);
     ElMessage.error(error instanceof Error ? error.message : L10n.unknown_error);
+  } finally {
+    syncLoading.value = false;
   }
 }
 
@@ -390,7 +459,9 @@ function diffOf(row: SyncVersion, key: keyof DataCounts): string {
   if (!diff) {
     return "";
   }
-  return diff > 0 ? `(+${diff})` : `(${diff})`;
+  const sign = diff > 0 ? "+" : "-";
+  const value = Math.abs(diff) > 99 ? "99+" : String(Math.abs(diff));
+  return `(${sign}${value})`;
 }
 
 function onSelectVersion(row: SyncVersion | null) {
@@ -426,6 +497,11 @@ async function confirmSync() {
       ElMessage.success(L10n.mobile_import_success);
       notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
       updateCurrentCategory();
+    } else if (version.kind === "v2") {
+      syncVisible.value = false;
+      window.dispatchEvent(new CustomEvent("record-sync-restore-v2", {
+        detail: { snapshot: version.snapshot },
+      }));
     } else {
       const result = await restoreCloudSnapshot(version.snapshot);
       syncVisible.value = false;
@@ -467,8 +543,13 @@ async function openFolder() {
   }
 }
 
+function onWindowResize() {
+  viewportWidth.value = window.innerWidth;
+}
+
 function onCloudSyncEvent(payload: any) {
-  if (!payload) {
+  if (!payload || payload.type === "v2-check") {
+    // v2-check 是主进程给 SyncV2Prompt 的周期检查信号，不需要刷新设置页。
     return;
   }
   refresh();
@@ -476,6 +557,7 @@ function onCloudSyncEvent(payload: any) {
 
 onMounted(() => {
   refresh();
+  window.addEventListener("resize", onWindowResize);
   // preload 的 on 会返回取消订阅函数，避免依赖未暴露的 off
   unsubscribe = (window.electron.ipcRenderer.on as any)(
     IpcType.CLOUD_SYNC_EVENT,
@@ -484,6 +566,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener("resize", onWindowResize);
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;
@@ -531,14 +614,74 @@ onUnmounted(() => {
   background-color: #e3e5ea;
 }
 
+.version-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.version-date {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.version-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.version-tags :deep(.mode-tag) {
+  margin-left: 0;
+}
+
 .mode-tag {
   margin-left: 8px;
 }
 
+:deep(.nowrap-column .cell) {
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+}
+
+.nowrap-value {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.count-cell {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.count-cell > span {
+  white-space: nowrap;
+}
+
+.count-column :deep(.cell) {
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0 2px;
+}
+
 .count-diff {
-  margin-left: 4px;
+  margin-left: 0;
   font-size: 11px;
   color: #b26a00;
+  white-space: nowrap;
 }
 
 .count-tip {
@@ -671,9 +814,33 @@ onUnmounted(() => {
   margin-top: 16px;
 }
 
+.sync-list-shell {
+  height: min(440px, calc(100vh - 300px));
+  min-height: 260px;
+  overflow: hidden;
+}
+
+.sync-list-shell :deep(.el-table) {
+  width: 100%;
+  height: 100%;
+}
+
+.sync-skeleton {
+  height: 100%;
+  padding: 16px 18px;
+  box-sizing: border-box;
+}
+
+.sync-skeleton :deep(.el-skeleton__item) {
+  height: 18px;
+  margin-bottom: 17px;
+}
+
 .dialog-footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 12px;
 }
+
 </style>

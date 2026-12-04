@@ -322,7 +322,16 @@ export async function fetchCustomCategory(): Promise<CategoryNodeItem[]> {
             if (data.data == null || data.data == "") {
                 return [];
             }
-            return JSON.parse(data.data).category.custom as CategoryNodeItem[];
+            const parsed = JSON.parse(data.data);
+            // 兼容旧版数组和当前 { category: { custom: [...] } } 两种存储格式。
+            if (Array.isArray(parsed)) {
+                return parsed as CategoryNodeItem[];
+            }
+            const custom = parsed && parsed.category ? parsed.category.custom : null;
+            if (Array.isArray(custom)) {
+                return custom as CategoryNodeItem[];
+            }
+            return parsed && Array.isArray(parsed.default) ? parsed.default as CategoryNodeItem[] : [];
         }
     }
     catch (error: unknown) {

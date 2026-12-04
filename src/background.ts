@@ -7,6 +7,7 @@ import { createProtocol } from 'vue-cli-plugin-electron-builder/lib'
 import installExtension, { VUEJS3_DEVTOOLS } from 'electron-devtools-installer'
 const isDevelopment = process.env.NODE_ENV !== 'production'
 import path from 'path'
+import fs from 'fs'
 import { databaseListen, getDatabaseInitError } from "./db/Database";
 import { logError, logInfo, logListener } from './utils/Log'
 import { autoUpdateApp } from './utils/AutoUpdater'
@@ -47,12 +48,81 @@ function defaultSize(): { height: number, width: number } {
   return { height: resultHeight, width: resultWidth }
 }
 
+interface WindowState {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  maximized: boolean
+}
+
+function windowStateFile(): string {
+  return path.join(app.getPath('userData'), 'window-state.json')
+}
+
+function readWindowState(): WindowState | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(windowStateFile(), 'utf8'))
+    const width = Number(parsed.width)
+    const height = Number(parsed.height)
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 960 || height < 600) {
+      return null
+    }
+    return {
+      x: Number.isFinite(Number(parsed.x)) ? Number(parsed.x) : undefined,
+      y: Number.isFinite(Number(parsed.y)) ? Number(parsed.y) : undefined,
+      width,
+      height,
+      maximized: parsed.maximized === true,
+    }
+  } catch (error) {
+    return null
+  }
+}
+
+function isWindowStateVisible(state: WindowState): boolean {
+  if (state.x === undefined || state.y === undefined) {
+    return false
+  }
+  return screen.getAllDisplays().some((display) => {
+    const area = display.workArea
+    const visibleWidth = Math.max(0, Math.min(state.x! + state.width, area.x + area.width) - Math.max(state.x!, area.x))
+    const visibleHeight = Math.max(0, Math.min(state.y! + state.height, area.y + area.height) - Math.max(state.y!, area.y))
+    return visibleWidth >= 120 && visibleHeight >= 80
+  })
+}
+
+function writeWindowState(win: BrowserWindow) {
+  try {
+    const bounds = win.isMaximized() || win.isMinimized() ? win.getNormalBounds() : win.getBounds()
+    const state: WindowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      maximized: win.isMaximized(),
+    }
+    const file = windowStateFile()
+    const temp = `${file}.part`
+    fs.writeFileSync(temp, JSON.stringify(state, null, 2), 'utf8')
+    fs.renameSync(temp, file)
+  } catch (error) {
+    logError('save window state failed: ' + error)
+  }
+}
+
 async function createWindow() {
   // Create the browser window.
   logInfo('APP-INFO:CreateWindow')
+  const savedState = readWindowState()
+  const useSavedState = !!savedState && isWindowStateVisible(savedState)
+  const initialSize = savedState && useSavedState ? savedState : defaultSize()
   const win = new BrowserWindow({
-    width: defaultSize().width,
-    height: defaultSize().height,
+    width: initialSize.width,
+    height: initialSize.height,
+    x: useSavedState ? savedState!.x : undefined,
+    y: useSavedState ? savedState!.y : undefined,
+    center: !useSavedState,
     minWidth: 960,
     minHeight: 600,
     icon: path.join(app.getAppPath(), 'public/favicon.ico'),
@@ -65,6 +135,32 @@ async function createWindow() {
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js')
     }
+  })
+
+  if (useSavedState && savedState && savedState.maximized) {
+    win.maximize()
+  }
+
+  let windowStateTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleWindowStateSave = () => {
+    if (windowStateTimer) {
+      clearTimeout(windowStateTimer)
+    }
+    windowStateTimer = setTimeout(() => {
+      windowStateTimer = null
+      writeWindowState(win)
+    }, 300)
+  }
+  win.on('resize', scheduleWindowStateSave)
+  win.on('move', scheduleWindowStateSave)
+  win.on('maximize', () => writeWindowState(win))
+  win.on('unmaximize', () => writeWindowState(win))
+  win.on('close', () => {
+    if (windowStateTimer) {
+      clearTimeout(windowStateTimer)
+      windowStateTimer = null
+    }
+    writeWindowState(win)
   })
 
   // 云同步的 IPC 需要在页面加载前注册，否则设置页首次调用状态会拿不到 handler

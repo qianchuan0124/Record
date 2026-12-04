@@ -6,6 +6,7 @@ import { IpcType } from "@/models/IpcResponse";
 import { createRecord, findDuplicateRecordForPending } from "@/db/Database";
 import { cloudSyncFolder, cloudSyncRoot, onCloudSyncCompleted } from "./CloudSync";
 import { logError } from "./Log";
+import { syncMobileAuxFiles } from "./MobileAuxSync";
 
 import { PendingBillItem, PendingBillTombstone, PendingBillsPayload } from "@/models/PendingBill";
 
@@ -441,8 +442,14 @@ function startWatchers() {
     for (const dir of dirs) {
         try {
             const watcher = fs.watch(dir, (event, filename) => {
-                if (!filename || String(filename) === PENDING_FILE || String(filename) === SCENE_FILE) {
+                const name = filename ? String(filename) : "";
+                if (!name || name === PENDING_FILE || name === SCENE_FILE) {
                     broadcastPending();
+                }
+                if (!name || name === "record-merchant-categories.json" ||
+                    name === "record-scene-profiles.json" ||
+                    name === "record-scene-profile-samples.json") {
+                    syncMobileAuxFiles();
                 }
             });
             watchers.push(watcher);
@@ -751,5 +758,9 @@ export function pendingBillsListeners() {
     });
 
     startWatchers();
-    onCloudSyncCompleted(refreshPendingBills);
+    syncMobileAuxFiles();
+    onCloudSyncCompleted(() => {
+        refreshPendingBills();
+        syncMobileAuxFiles();
+    });
 }

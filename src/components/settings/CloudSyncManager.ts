@@ -50,10 +50,69 @@ export interface MobileBackupItem {
   size: number;
 }
 
+
+export interface V2SnapshotItem {
+  snapshot: string;
+  device_id: string;
+  device_label: string;
+  platform: string;
+  created_at: string;
+  created_ts: number;
+  record_count: number;
+  counts: DataCounts;
+  category_count: number;
+  tombstone_count: number;
+  size: number;
+  is_mine: boolean;
+  has_conflicts?: boolean;
+  conflict_count?: number;
+}
+
+export interface SyncConflict {
+  id: string;
+  entityType: string;
+  syncID: string;
+  field: string;
+  label: string;
+  local: string | number | boolean;
+  remote: string | number | boolean;
+  localPlatform: string;
+  remotePlatform: string;
+  entityTitle: string;
+  entityMeta: string;
+  entityLocal?: any;
+  entityRemote?: any;
+}
+
+export interface SyncMergeReport {
+  sourceDevice: string;
+  sourcePlatform: string;
+  insertedRecords: number;
+  updatedRecords: number;
+  deletedRecords: number;
+  insertedCategories: number;
+  updatedCategories: number;
+  insertedBanks: number;
+  updatedBanks: number;
+  insertedDeposits: number;
+  updatedDeposits: number;
+  insertedPayroll: number;
+  updatedPayroll: number;
+  insertedBudgets: number;
+  updatedBudgets: number;
+  conflicts: SyncConflict[];
+}
+
+export interface V2MergeResult {
+  report: SyncMergeReport;
+  local_backup: string;
+}
+
 export interface CloudSyncStatus {
   platform: string;
   autoBackup: boolean;
   autoSync: boolean;
+  autoMerge: boolean;
   counts: DataCounts;
   folder: string;
   detected: boolean;
@@ -91,6 +150,40 @@ async function invoke<T>(channel: string, ...args: any[]): Promise<T> {
     throw new Error((response && response.error) || L10n.unknown_error);
   }
   return response.data as T;
+}
+
+export function fetchV2Snapshots(includeConflicts = true): Promise<V2SnapshotItem[]> {
+  return invoke<V2SnapshotItem[]>(IpcType.CLOUD_SYNC_V2_SNAPSHOTS, includeConflicts);
+}
+
+export function previewV2Snapshot(snapshot: string): Promise<{ report: SyncMergeReport }> {
+  return invoke<{ report: SyncMergeReport }>(IpcType.CLOUD_SYNC_PREVIEW_V2, snapshot);
+}
+
+export function mergeV2Snapshot(
+  snapshot: string,
+  conflicts: SyncConflict[] = [],
+  choices: { [key: string]: boolean } = {}
+): Promise<V2MergeResult> {
+  return invoke<V2MergeResult>(
+    IpcType.CLOUD_SYNC_MERGE_V2,
+    snapshot,
+    JSON.parse(JSON.stringify(conflicts)),
+    JSON.parse(JSON.stringify(choices))
+  );
+}
+
+export function overwriteV2Snapshot(snapshot: string): Promise<V2MergeResult> {
+  return invoke<V2MergeResult>(IpcType.CLOUD_SYNC_OVERWRITE_V2, snapshot);
+}
+
+export function resolveV2Conflicts(conflicts: SyncConflict[], choices: { [key: string]: boolean }): Promise<number> {
+  // Vue reactive proxy 无法直接 structured clone，先转成普通对象再 IPC。
+  return invoke<number>(
+    IpcType.CLOUD_SYNC_RESOLVE_V2,
+    JSON.parse(JSON.stringify(conflicts)),
+    JSON.parse(JSON.stringify(choices))
+  );
 }
 
 export function fetchCloudSyncStatus(): Promise<CloudSyncStatus> {
