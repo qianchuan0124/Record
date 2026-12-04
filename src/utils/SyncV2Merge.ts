@@ -10,8 +10,9 @@ import {
     writePersistedTombstones,
     SYNC_TOMBSTONE_FILE,
 } from "./SyncV2";
-import { stableBankId } from "./StableUUID";
+import { stableBankId, stableUuid, stableRecordId } from "./StableUUID";
 import { presetByIcon, presetByName } from "@/configs/BankPresets";
+import { logInfo } from "./Log";
 
 export interface SyncConflict {
     id: string;
@@ -46,6 +47,8 @@ export interface SyncMergeReport {
     insertedBudgets: number;
     updatedBudgets: number;
     conflicts: SyncConflict[];
+    // 合并过程中自动处理掉的异常（例如重复 syncID 重新分配、同内容旧记录配对）
+    warnings: string[];
 }
 
 interface ConflictResolutionInput {
@@ -319,11 +322,37 @@ function conflict(ctx: MergeContext, entityType: string, syncID: string, field: 
     });
 }
 
+// 「空值」判定：首次合并（没有 base）时，"本机没填"和"本机填了 X"不是冲突。
+// 注意布尔值没有空的概念——false 是明确取值，不参与这条规则。
+function isBlankValue(value: any): boolean {
+    if (value === undefined || value === null) {
+        return true;
+    }
+    if (typeof value === "string") {
+        return value.trim() === "";
+    }
+    if (typeof value === "number") {
+        return !isFinite(value) || value === 0;
+    }
+    if (Array.isArray(value)) {
+        return value.length === 0;
+    }
+    return false;
+}
+
 function mergeField<T>(ctx: MergeContext, entityType: string, syncID: string, field: string, label: string, local: T, remote: T, base: T | undefined): T {
     if (JSON.stringify(local) === JSON.stringify(remote)) {
         return local;
     }
     if (base === undefined) {
+        // 首次合并（没有 base）：只有"两边都有值且不同"才算冲突，
+        // 一边为空直接采用另一边的值，避免把"还没填"当成冲突。
+        if (isBlankValue(local) && !isBlankValue(remote)) {
+            return remote;
+        }
+        if (isBlankValue(remote) && !isBlankValue(local)) {
+            return local;
+        }
         conflict(ctx, entityType, syncID, field, label, local, remote);
         return local;
     }
@@ -353,6 +382,13 @@ function mergeDateField(
         return String(local || remote || "");
     }
     if (base === undefined) {
+        // 首次合并同样遵循「一边为空不算冲突」：本机没有日期就采用远端。
+        if (localTime === 0 && remoteTime !== 0) {
+            return String(remote || "");
+        }
+        if (remoteTime === 0 && localTime !== 0) {
+            return String(local || "");
+        }
         conflict(ctx, entityType, syncID, field, label, local || "", remote || "");
         return String(local || "");
     }
@@ -365,6 +401,35 @@ function mergeDateField(
     }
     conflict(ctx, entityType, syncID, field, label, local || "", remote || "");
     return String(local || "");
+}
+
+// 分类的展示类元数据（图标 / 颜色 / 排序）不参与冲突判定：
+// 两端各自有一套默认值（iOS 用单汉字图标 + 主题色 + 固定序号，桌面 category-custom.json
+// 只有 label/value），这些差异不构成"用户改动"，报冲突只会淹没真正需要确认的字段。
+// 取值规则：有 base 时按三方合并跟随远端改动；没有 base 时按 B —— 本机为空才采用远端。
+function mergeCategoryMetaField<T>(
+    syncID: string,
+    local: T,
+    remote: T,
+    base: T | undefined,
+    blank: (value: T) => boolean
+): T {
+    if (JSON.stringify(local) === JSON.stringify(remote)) {
+        return local;
+    }
+    if (base !== undefined) {
+        if (JSON.stringify(local) === JSON.stringify(base)) {
+            return remote;
+        }
+        if (JSON.stringify(remote) === JSON.stringify(base)) {
+            return local;
+        }
+        return local;
+    }
+    if (blank(local) && !blank(remote)) {
+        return remote;
+    }
+    return local;
 }
 
 function remoteTombstoneFor(ctx: MergeContext, type: string, syncID: string): SyncTombstoneDTO | undefined {
@@ -1042,17 +1107,21 @@ async function mergeCategories(ctx: MergeContext) {
         }
         const item = { ...local };
         const oldName = String(local.name || "");
-        item.name = mergeField(ctx, "category", syncID, "name", "分类名称", oldName, String(remote.name || ""), baseByID.get(syncID) ? baseByID.get(syncID).name : undefined);
-        item.parentName = mergeField(ctx, "category", syncID, "parentName", "父分类", local.parentName || "", remote.parentName || "", baseByID.get(syncID) ? baseByID.get(syncID).parentName : undefined) || null;
+        const baseCategory = baseByID.get(syncID);
+        item.name = mergeField(ctx, "category", syncID, "name", "分类名称", oldName, String(remote.name || ""), baseCategory ? baseCategory.name : undefined);
+        item.parentName = mergeField(ctx, "category", syncID, "parentName", "父分类", local.parentName || "", remote.parentName || "", baseCategory ? baseCategory.parentName : undefined) || null;
         if (oldName !== item.name) {
             renames.push({ parent: local.parentName || null, oldName, newName: item.name });
         }
-        item.icon = mergeField(ctx, "category", syncID, "icon", "图标", local.icon || "", remote.icon || "", baseByID.get(syncID) ? baseByID.get(syncID).icon : undefined);
-        item.colorHex = mergeField(ctx, "category", syncID, "colorHex", "颜色", local.colorHex || "", remote.colorHex || "", baseByID.get(syncID) ? baseByID.get(syncID).colorHex : undefined);
-        item.order = mergeField(ctx, "category", syncID, "order", "排序", Number(local.order) || 0, Number(remote.order) || 0, baseByID.get(syncID) ? Number(baseByID.get(syncID).order) : undefined);
-        item.isArchived = mergeField(ctx, "category", syncID, "isArchived", "归档", !!local.isArchived, !!remote.isArchived, baseByID.get(syncID) ? !!baseByID.get(syncID).isArchived : undefined);
-        item.isSystem = mergeField(ctx, "category", syncID, "isSystem", "系统分类", !!local.isSystem, !!remote.isSystem, baseByID.get(syncID) ? !!baseByID.get(syncID).isSystem : undefined);
-        const changed = item.name !== local.name || (item.parentName || "") !== (local.parentName || "") || item.icon !== local.icon || item.colorHex !== local.colorHex || Number(item.order) !== Number(local.order) || !!item.isArchived !== !!local.isArchived || !!item.isSystem !== !!local.isSystem;
+        // A：图标 / 颜色 / 排序只是两端的展示默认值不同，不报冲突（规则见 mergeCategoryMetaField）。
+        item.icon = mergeCategoryMetaField(syncID, String(local.icon || ""), String(remote.icon || ""), baseCategory ? String(baseCategory.icon || "") : undefined, isBlankValue);
+        item.colorHex = mergeCategoryMetaField(syncID, String(local.colorHex || ""), String(remote.colorHex || ""), baseCategory ? String(baseCategory.colorHex || "") : undefined, isBlankValue);
+        item.order = mergeCategoryMetaField(syncID, Number(local.order) || 0, Number(remote.order) || 0, baseCategory ? Number(baseCategory.order) : undefined, isBlankValue);
+        item.isArchived = mergeField(ctx, "category", syncID, "isArchived", "归档", !!local.isArchived, !!remote.isArchived, baseCategory ? !!baseCategory.isArchived : undefined);
+        // isSystem 由两端各自判断：iOS 把种子分类全部标成系统分类，桌面按自己的元数据决定，
+        // 因此已有分类始终保留本机取值，既不跟随远端也不报冲突（新插入分类仍沿用远端值）。
+        item.isSystem = !!local.isSystem;
+        const changed = item.name !== local.name || (item.parentName || "") !== (local.parentName || "") || item.icon !== local.icon || item.colorHex !== local.colorHex || Number(item.order) !== Number(local.order) || !!item.isArchived !== !!local.isArchived;
         item.updatedAt = maxIso(local.updatedAt, remote.updatedAt);
         item.originPlatform = local.originPlatform || remote.originPlatform || "desktop";
         merged.push(item);
@@ -1249,7 +1318,10 @@ function normalizeSyncIds(payload: SyncV2Payload) {
     }
 }
 
-function validateUniqueEntities(remote: SyncV2Payload) {
+// 旧版本用"字段哈希"给记录派生 syncID，同一天两笔完全相同的消费会得到同一个 ID。
+// 直接中止会让整份快照都合不进来，这里按出现顺序重新分配稳定后缀 ID（同一个文件重复合并结果不变）。
+function disambiguateDuplicateIds(remote: SyncV2Payload): string[] {
+    const warnings: string[] = [];
     const groups: Array<[string, any[]]> = [
         ["record", remote.records || []],
         ["category", remote.categories || []],
@@ -1260,16 +1332,122 @@ function validateUniqueEntities(remote: SyncV2Payload) {
         ["budget", remote.budgets || []],
     ];
     for (const [type, items] of groups) {
-        const seen = new Set<string>();
+        const seen = new Map<string, number>();
         for (const item of items) {
             const id = item && item.syncID ? String(item.syncID) : "";
             if (!id) {
                 continue;
             }
-            if (seen.has(id)) {
-                throw new Error(`v2 快照包含重复的 ${type} syncID，已停止合并`);
+            const count = (seen.get(id) || 0) + 1;
+            seen.set(id, count);
+            if (count > 1) {
+                const next = stableUuid(`${type}|duplicate|${count}|${id}`);
+                item.syncID = next;
+                warnings.push(`${type}: 快照里 syncID ${id} 出现第 ${count} 次，已重新分配为 ${next}`);
             }
-            seen.add(id);
+        }
+    }
+    return warnings;
+}
+
+// 稳定 ID 的版本位为 5；随机生成的（新记录）是 4。
+function isStableUuid(id: string): boolean {
+    return String(id || "").trim().charAt(14).toUpperCase() === "5";
+}
+
+function legacyRecordKey(input: {
+    date: string | number | Date;
+    amount: number;
+    typeRaw: string;
+    category: string;
+    subCategory: string;
+    remark: string;
+    countInBudget: boolean;
+}): string {
+    const time = new Date(input.date as any).getTime();
+    return [
+        Number.isFinite(time) ? Math.round(time / 1000) : 0,
+        Math.round((Number(input.amount) || 0) * 100) / 100,
+        input.typeRaw,
+        input.category,
+        input.subCategory,
+        input.remark,
+        input.countInBudget ? 1 : 0,
+    ].join("|");
+}
+
+// 只针对"旧版按字段派生 ID"的记录：如果快照里这条 ID 本地没有，或同一条 ID 在快照里出现了多次，
+// 就按内容去找一条还没被占用的本地旧记录配对，避免合并时多插入一笔（新记录用随机 UUID，不会走到这里）。
+function pairLegacyRecords(ctx: MergeContext) {
+    const remote = ctx.remote.records || [];
+    const local = ctx.local.records || [];
+    if (remote.length === 0 || local.length === 0) {
+        return;
+    }
+    const normalize = (value: any) => String(value || "").toUpperCase();
+    const localIds = new Set(local.map((item) => normalize(item.syncID)).filter(Boolean));
+    const claimed = new Set<string>();
+    const occurrence = new Map<string, number>();
+    const candidates = new Map<string, string[]>();
+    for (const item of local) {
+        const id = normalize(item.syncID);
+        if (!id || !isStableUuid(id)) {
+            continue;
+        }
+        const key = legacyRecordKey({
+            date: item.date,
+            amount: Number(item.amount) || 0,
+            typeRaw: item.typeRaw === "income" ? "income" : "expense",
+            category: String(item.category || ""),
+            subCategory: String(item.subCategory || ""),
+            remark: String(item.remark || ""),
+            countInBudget: item.countInBudget !== false,
+        });
+        const list = candidates.get(key) || [];
+        list.push(id);
+        candidates.set(key, list);
+    }
+    for (const item of remote) {
+        const id = normalize(item.syncID);
+        if (!id) {
+            continue;
+        }
+        const count = (occurrence.get(id) || 0) + 1;
+        occurrence.set(id, count);
+        if (item.deletedAt) {
+            continue;
+        }
+        // 第一次出现且本地有同 ID：正常按 ID 匹配，并占住这条本地记录
+        if (localIds.has(id) && !claimed.has(id)) {
+            claimed.add(id);
+            continue;
+        }
+        // 其余情况只处理"旧版稳定 ID"（v5）：同一 ID 的重复出现，或本地没有的旧 ID（手机端已修复过的加盐 ID），
+        // 都按内容找一条未被占用的本地旧记录配对；新记录是随机 UUID（v4），不会走这里。
+        if (!isStableUuid(id)) {
+            continue;
+        }
+        const key = legacyRecordKey({
+            date: item.date,
+            amount: Number(item.amount) || 0,
+            typeRaw: item.typeRaw === "income" ? "income" : "expense",
+            category: String(item.category || ""),
+            subCategory: String(item.subCategory || ""),
+            remark: String(item.remark || ""),
+            countInBudget: item.countInBudget !== false,
+        });
+        const list = candidates.get(key);
+        if (!list || list.length === 0) {
+            continue;
+        }
+        while (list.length > 0) {
+            const localId = list.shift() as string;
+            if (!claimed.has(localId)) {
+                claimed.add(localId);
+                item.syncID = localId;
+                ctx.report.warnings.push(`record: 快照项 ${id} 与本地 ${localId} 内容相同，按同一条合并`);
+                break;
+            }
         }
     }
 }
@@ -1280,7 +1458,6 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
     }
     const previousDryRun = dryRun;
     normalizeSyncIds(remote);
-    validateUniqueEntities(remote);
     const local = replace ? emptyPayload() : await exportV2Payload({ persistCategoryMeta: false });
     const base = replace ? null : readBase(String(remote.deviceID));
     if (base) {
@@ -1311,6 +1488,7 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
         insertedBudgets: 0,
         updatedBudgets: 0,
         conflicts: [],
+        warnings: [],
     };
     const ctx: MergeContext = {
         local,
@@ -1323,6 +1501,13 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
         report,
     };
     buildLocalKnown(ctx);
+    if (!replace) {
+        pairLegacyRecords(ctx);
+    }
+    ctx.report.warnings.push(...disambiguateDuplicateIds(remote));
+    if (ctx.report.warnings.length > 0) {
+        logInfo("v2 merge adjusted ids: " + ctx.report.warnings.join("; "));
+    }
     const categoryFile = customCategoryPath;
     const categoryMetaFile = path.join(userDataPath, "category-sync-meta.json");
     const categoryBackup = readTextFile(categoryFile);

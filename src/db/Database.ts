@@ -280,6 +280,24 @@ function uniqueSyncId(candidate: string, used: Set<string>, prefix: string, rowI
     return value;
 }
 
+// 新插入的行没有 syncUuid 时要等下次启动迁移才补；如果同一个会话里出现两条内容相同的记录，
+// 导出时会按字段派生出相同的 ID。这里在任何导出/合并前先把缺失的 ID 补成随机 UUID。
+export async function stampMissingSyncIdentity(): Promise<void> {
+    for (const item of SYNC_TABLES) {
+        if (!item.hasDeleted) {
+            continue; // app_setting 没有 syncUuid 列
+        }
+        await runDatabase(
+            `UPDATE ${item.table} SET
+                 syncUuid = COALESCE(NULLIF(syncUuid, ''), ${SQL_UUID}),
+                 updatedAt = COALESCE(updatedAt, ${SQL_NOW}),
+                 originPlatform = COALESCE(originPlatform, 'desktop')
+             WHERE syncUuid IS NULL OR syncUuid = ''`,
+            []
+        );
+    }
+}
+
 async function normalizeSyncUuidCase(): Promise<void> {
     for (const item of SYNC_TABLES) {
         const keyColumn = item.key;

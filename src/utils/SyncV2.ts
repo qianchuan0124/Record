@@ -3,7 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { execSync } from "child_process";
-import { getDb, userDataPath, customCategoryPath } from "@/db/Database";
+import { getDb, userDataPath, customCategoryPath, stampMissingSyncIdentity } from "@/db/Database";
 import { stableBankId, stableBonusId, stableBudgetId, stableCategoryId, stableDepositId, stableRecordId, stableSalaryId } from "./StableUUID";
 import { presetByIcon } from "@/configs/BankPresets";
 
@@ -672,6 +672,7 @@ async function exportSettings(): Promise<{ budgetSettings?: SyncBudgetSettingsDT
 }
 
 export async function exportV2Payload(options: { persistCategoryMeta?: boolean } = {}): Promise<SyncV2Payload> {
+    await stampMissingSyncIdentity();
     const now = Date.now();
     const tombstones: SyncTombstoneDTO[] = readPersistedTombstones();
     const records = await exportRecords(now, tombstones);
