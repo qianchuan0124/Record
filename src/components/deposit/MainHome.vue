@@ -187,7 +187,7 @@ function bankOf(row: DepositRecord): BankInfo {
   if (key.startsWith("c:")) {
     const bank = bankMap.value[Number(key.slice(2))];
     if (bank) {
-      return { name: bank.name, icon: "", customId: bank.id };
+      return { name: String(bank.name || "").trim() || L10n.bank, icon: "", customId: bank.id };
     }
   }
   if (key.startsWith("b:")) {
@@ -198,7 +198,7 @@ function bankOf(row: DepositRecord): BankInfo {
   }
   const legacy = bankMap.value[Number(row.bankId) || 0];
   if (legacy) {
-    return { name: legacy.name, icon: "", customId: legacy.id };
+    return { name: String(legacy.name || "").trim() || L10n.bank, icon: "", customId: legacy.id };
   }
   return { name: L10n.bank, icon: "" };
 }

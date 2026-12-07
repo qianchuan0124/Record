@@ -22,6 +22,7 @@
         <div
           v-for="(dailyRecords, index) in records"
           :key="dailyRecords.id.toString()"
+          :data-record-group-index="index"
           class="record-group">
           <!-- 展示该组的日期，假设Record对象有一个date属性 -->
           <div @click="toggleCollapse(index)" class="daliy-container">
@@ -48,8 +49,11 @@
             </div>
           </div>
           <!-- 遍历该天的每条记录 -->
-          <transition name="collapse">
-            <ul v-show="!collapsedIds[index]">
+          <el-collapse-transition>
+            <ul
+              v-show="!collapsedIds[index]"
+              class="records-list"
+              @transitionend="onRecordsTransitionEnd(index, $event)">
               <li
                 v-for="record in dailyRecords.records"
                 :key="record.id.toString()"
@@ -63,12 +67,17 @@
                   <el-col :span="2"></el-col>
                   <el-col :span="4" class="record-item align-left">
                     <div class="record-category-item" :title="record.subCategory">
-                      <img
-                        :src="
-                          require(`@/assets/category/${findCategoryIconByValue(
-                            record.subCategory
-                          )}`)
-                        " />
+                      <span
+                        class="record-category-icon"
+                        :style="{ backgroundColor: categoryColor(record.subCategory) + '24' }">
+                        <span
+                          class="record-category-icon-shape"
+                          :style="{
+                            backgroundColor: categoryColor(record.subCategory),
+                            WebkitMaskImage: `url(${categoryIconUrl(record.subCategory)})`,
+                            maskImage: `url(${categoryIconUrl(record.subCategory)})`,
+                          }"></span>
+                      </span>
                       <HightlightSpan
                         :content="record.subCategory"
                         :keyword="currentFilter.keyword"></HightlightSpan>
@@ -158,7 +167,7 @@
                 </div>
               </li>
             </ul>
-          </transition>
+          </el-collapse-transition>
         </div>
       </div>
     </div>
@@ -211,7 +220,7 @@ import {
   asyncDeleteRecord,
   logInfo,
 } from "@/utils/DataCenter";
-import { findCategoryIconByValue } from "@/configs/CategoryParser";
+import { findCategoryColorByValue, findCategoryIconByValue } from "@/configs/CategoryParser";
 import { formatDateBySlash } from "@/utils/DateUtils";
 import {
   notifyCenter,
@@ -224,6 +233,14 @@ type CreateButtonType = ComponentPublicInstance<typeof CreateButton>;
 interface CreateButtonItem {
   button: CreateButtonType;
   recordId: Number;
+}
+
+function categoryIconUrl(subCategory: string): string {
+  return require(`@/assets/category/${findCategoryIconByValue(subCategory)}`);
+}
+
+function categoryColor(subCategory: string): string {
+  return findCategoryColorByValue(subCategory);
 }
 
 const records = ref<DailyRecords[]>([]);
@@ -259,6 +276,41 @@ let highlightTimer: number | null = null;
 // 切换日期的折叠状态
 function toggleCollapse(id: number) {
   collapsedIds.value[id] = !collapsedIds.value[id];
+}
+
+function onRecordsTransitionEnd(index: number, event: TransitionEvent) {
+  if (
+    event.target !== event.currentTarget ||
+    event.propertyName !== "max-height" ||
+    collapsedIds.value[index]
+  ) {
+    return;
+  }
+  const group = document.querySelector(
+    `[data-record-group-index="${index}"]`
+  ) as HTMLElement | null;
+  const container = group?.closest(".records-container") as HTMLElement | null;
+  if (!group || !container) {
+    return;
+  }
+  const groupRect = group.getBoundingClientRect();
+  const containerRect = container.getBoundingClientRect();
+  const padding = 8;
+  let delta = 0;
+  if (groupRect.height > containerRect.height) {
+    delta = groupRect.top - containerRect.top - padding;
+  } else if (groupRect.bottom > containerRect.bottom - padding) {
+    delta = groupRect.bottom - containerRect.bottom + padding;
+  } else if (groupRect.top < containerRect.top + padding) {
+    delta = groupRect.top - containerRect.top - padding;
+  }
+  if (Math.abs(delta) < 1) {
+    return;
+  }
+  container.scrollTo({
+    top: container.scrollTop + delta,
+    behavior: "smooth",
+  });
 }
 
 function onTapCell(record: Record) {
@@ -513,15 +565,25 @@ ul {
   padding: 0;
 }
 
-/* 定义折叠动画 */
-.collapse-enter-active,
-.collapse-leave-active {
-  transition: all 0.25s ease;
+.records-list {
+  overflow: hidden;
+  will-change: max-height;
 }
-.collapse-enter-from,
-.collapse-leave-to {
+
+.records-list.el-collapse-transition-enter-active,
+.records-list.el-collapse-transition-leave-active {
+  transition:
+    max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease,
+    transform 0.2s ease;
+}
+
+.records-list.el-collapse-transition-enter-from,
+.records-list.el-collapse-transition-leave-to {
   opacity: 0;
-  transform: translateY(-12px);
+  transform: translateY(-4px);
 }
 
 .is-selected {
@@ -759,10 +821,26 @@ li.is-highlighted .record-cell {
   min-width: 0;
 }
 
-.record-category-item img {
+.record-category-icon {
+  display: inline-flex;
   flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+}
+
+.record-category-icon-shape {
+  width: 14px;
+  height: 14px;
+  background-color: #6c5dd3;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
 }
 
 .record-category-item > div {

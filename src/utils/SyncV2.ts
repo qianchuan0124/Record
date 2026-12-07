@@ -6,6 +6,7 @@ import { execSync } from "child_process";
 import { getDb, userDataPath, customCategoryPath, stampMissingSyncIdentity } from "@/db/Database";
 import { stableBankId, stableBonusId, stableBudgetId, stableCategoryId, stableDepositId, stableRecordId, stableSalaryId } from "./StableUUID";
 import { presetByIcon } from "@/configs/BankPresets";
+import { categoryColor, categoryIconChar } from "@/configs/CategoryPalette";
 
 export interface SyncTombstoneDTO {
     type: string;
@@ -78,6 +79,7 @@ export interface SyncSalaryDTO {
     socialInsurance: number;
     tax: number;
     taxRate: number;
+    taxManual?: boolean;
 }
 
 export interface SyncBonusDTO {
@@ -108,7 +110,8 @@ export interface SyncBudgetSettingsDTO {
 }
 
 export interface SyncPayrollSettingsDTO {
-    salaryTaxMonthMode: string;
+    salaryTaxMonthMode?: string;
+    includePayroll?: boolean;
 }
 
 export interface SyncV2Payload {
@@ -399,11 +402,15 @@ function collectCategories(nodes: CategoryNode[], parent: string | null, meta: {
         const info = meta[key] || {};
         const syncID = String(info.syncID || stableCategoryId(name, parent)).toUpperCase();
         const updatedAt = Number(info.updatedAt) || now;
+        const icon = info.icon || categoryIconChar(parent || name);
+        const colorHex = info.colorHex || categoryColor(parent || name);
         meta[key] = {
             ...info,
             syncID,
             updatedAt,
             originPlatform: info.originPlatform || "desktop",
+            icon,
+            colorHex,
         };
         result.push({
             syncID,
@@ -411,8 +418,8 @@ function collectCategories(nodes: CategoryNode[], parent: string | null, meta: {
             deletedAt: null,
             originPlatform: info.originPlatform || "desktop",
             name,
-            icon: info.icon || "",
-            colorHex: info.colorHex || "",
+            icon,
+            colorHex,
             order: typeof info.order === "number" ? info.order : order,
             parentName: parent,
             isArchived: !!info.isArchived,
@@ -560,7 +567,7 @@ async function exportPayroll(now: number, tombstones: SyncTombstoneDTO[]): Promi
     const bonuses: SyncBonusDTO[] = [];
     const budgets: SyncBudgetDTO[] = [];
     const salaryRows = await queryAll(
-        `SELECT id, syncUuid, updatedAt, deletedAt, originPlatform, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, isDeleted
+        `SELECT id, syncUuid, updatedAt, deletedAt, originPlatform, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, taxManual, isDeleted
          FROM salary_record ORDER BY id ASC`
     );
     for (const row of salaryRows) {
@@ -590,6 +597,7 @@ async function exportPayroll(now: number, tombstones: SyncTombstoneDTO[]): Promi
             socialInsurance: Number(row.socialInsurance) || 0,
             tax: Number(row.tax) || 0,
             taxRate: Number(row.taxRate) || 0,
+            taxManual: Number(row.taxManual) === 1,
         });
     }
     const bonusRows = await queryAll(
@@ -647,8 +655,10 @@ async function exportPayroll(now: number, tombstones: SyncTombstoneDTO[]): Promi
 }
 
 async function exportSettings(): Promise<{ budgetSettings?: SyncBudgetSettingsDTO; payrollSettings?: SyncPayrollSettingsDTO }> {
-    const rows = await queryAll("SELECT key, value FROM app_setting WHERE key IN ('budget','payroll')", []);
+    const rows = await queryAll("SELECT key, value FROM app_setting WHERE key IN ('budget','payroll','overview')", []);
     const result: { budgetSettings?: SyncBudgetSettingsDTO; payrollSettings?: SyncPayrollSettingsDTO } = {};
+    let salaryTaxMonthMode: string | undefined;
+    let includePayroll: boolean | undefined;
     for (const row of rows) {
         try {
             const value = JSON.parse(String(row.value || "{}"));
@@ -660,13 +670,24 @@ async function exportSettings(): Promise<{ budgetSettings?: SyncBudgetSettingsDT
                     incomeMode: value.incomeMode === "next" ? "next" : "current",
                 };
             } else if (row.key === "payroll") {
-                result.payrollSettings = {
-                    salaryTaxMonthMode: value.salaryTaxMonthMode === "previous" ? "previous" : "current",
-                };
+                salaryTaxMonthMode = value.salaryTaxMonthMode === "previous" ? "previous" : "current";
+            } else if (row.key === "overview") {
+                includePayroll = value.includePayroll !== false;
             }
         } catch (error) {
             // ignore malformed settings; defaults remain
         }
+    }
+    if (salaryTaxMonthMode !== undefined || includePayroll !== undefined) {
+        // 旧版 iOS 把 salaryTaxMonthMode 作为必填字段：只要输出 payrollSettings，
+        // 就必须带上该字段，否则旧客户端会在解码整份快照时失败。
+        const payrollSettings: SyncPayrollSettingsDTO = {
+            salaryTaxMonthMode: salaryTaxMonthMode === undefined ? "current" : salaryTaxMonthMode,
+        };
+        if (includePayroll !== undefined) {
+            payrollSettings.includePayroll = includePayroll;
+        }
+        result.payrollSettings = payrollSettings;
     }
     return result;
 }

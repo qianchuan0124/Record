@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Record 桌面端数据表结构</title>
+<style>
+  :root {
+    --bg:#0f1419; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e;
+    --blue:#58a6ff; --green:#7ee787; --yellow:#e3b341; --red:#ff9c94; --purple:#d2a8ff;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:28px 20px 80px; background:var(--bg); color:var(--text);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  }
+  .wrap { max-width:1180px; margin:0 auto; }
+  h1 { font-size:26px; margin:0 0 5px; letter-spacing:.2px; }
+  .sub { color:var(--muted); margin:0 0 20px; font-size:13.5px; }
+  h2 { font-size:19px; margin:30px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+  h3 { font-size:15px; margin:20px 0 8px; }
+  p { margin:7px 0; }
+  .muted { color:var(--muted); }
+  .mono, code, pre { font-family:"SF Mono",Menlo,Consolas,monospace; }
+  code { background:#1c2128; padding:1px 5px; border-radius:4px; color:#a5d6ff; font-size:12.5px; }
+  pre { background:#0b0f14; border:1px solid var(--border); border-radius:8px; padding:12px 14px;
+    overflow-x:auto; font-size:12.5px; line-height:1.55; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:15px 17px; margin:10px 0; }
+  .note { border-left:3px solid #d29922; padding:8px 12px; background:rgba(210,153,34,.08);
+    border-radius:0 6px 6px 0; font-size:13.5px; margin:10px 0; }
+  .note.safe { border-left-color:#2ea043; background:rgba(46,160,67,.08); }
+  .note.danger { border-left-color:#f85149; background:rgba(248,81,73,.08); }
+  table { width:100%; border-collapse:collapse; font-size:13.2px; }
+  th { text-align:left; background:#1c2128; color:var(--muted); font-weight:600; padding:8px 10px;
+    border:1px solid var(--border); font-size:12.4px; }
+  td { padding:7px 10px; border:1px solid var(--border); vertical-align:top; }
+  tr:nth-child(even) td { background:rgba(255,255,255,.015); }
+  .tbl-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(520px,1fr)); gap:14px; }
+  @media (max-width:1100px) { .tbl-grid { grid-template-columns:1fr; } }
+  .group-h { grid-column:1/-1; display:flex; align-items:center; gap:8px; margin:18px 0 0; font-size:16.5px; font-weight:600; }
+  .group-h:first-child { margin-top:0; }
+  .group-h .dot-badge { width:9px; height:9px; border-radius:50%; flex:none; }
+  .group-count { font-size:11.5px; font-weight:500; color:var(--muted); border:1px solid var(--border); border-radius:10px; padding:1px 8px; margin-left:4px; }
+  .group-desc { grid-column:1/-1; color:var(--muted); font-size:12.5px; margin:-6px 0 2px 17px; }
+  .tbl-card { background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
+  .tbl-head { display:flex; align-items:baseline; gap:10px; padding:10px 14px; border-bottom:1px solid var(--border); background:#1a2029; }
+  .tbl-name { font-weight:700; font-size:14px; font-family:"SF Mono",Menlo,monospace; color:#a5d6ff; }
+  .tbl-purpose { font-size:12px; color:var(--muted); margin-left:auto; text-align:right; }
+  .tbl-card table { font-size:12.4px; }
+  .tbl-card th { padding:6px 10px; font-size:11.8px; }
+  .tbl-card td { padding:5px 10px; vertical-align:top; }
+  .tbl-card tr.pk td { background:rgba(88,166,255,.08); }
+  .tbl-foot { margin-top:auto; padding:8px 14px; border-top:1px dashed var(--border); font-size:12px; color:var(--muted); display:grid; gap:3px; }
+  .tbl-foot b { color:var(--text); font-weight:600; margin-right:6px; }
+  .pk-tag { display:inline-block; font-size:9.5px; font-weight:700; color:#58a6ff; border:1px solid #2f81f7;
+    background:rgba(47,129,247,.14); border-radius:4px; padding:0 4px; margin-left:6px; vertical-align:1px; }
+  .id-tag { display:inline-block; font-size:9.5px; font-weight:700; color:#7ee787; border:1px solid #2ea043;
+    background:rgba(46,160,67,.14); border-radius:4px; padding:0 4px; margin-left:6px; vertical-align:1px; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11.5px; font-weight:700;
+    color:#0d1117; font-family:"SF Mono",Menlo,monospace; }
+  .tag.blue { background:#58a6ff; } .tag.green { background:#7ee787; } .tag.yellow { background:#e3b341; }
+  .tag.red { background:#ff9c94; } .tag.purple { background:#d2a8ff; }
+  .stat-row { display:flex; gap:12px; flex-wrap:wrap; }
+  .stat { flex:1 1 150px; background:#1c2128; border:1px solid var(--border); border-radius:8px; padding:11px 14px; }
+  .stat b { display:block; font-size:24px; line-height:1.2; color:#58a6ff; font-family:"SF Mono",Menlo,monospace; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .rel-card { background:var(--card); border:1px solid var(--border); border-left:3px solid #58a6ff; border-radius:8px; padding:11px 14px; }
+  .rel-title { font-size:13px; font-weight:700; margin-bottom:5px; color:#a5d6ff; font-family:"SF Mono",Menlo,monospace; }
+  .rel-body { color:var(--muted); font-size:12.5px; line-height:1.7; }
+  .rel-body strong { color:var(--text); }
+  .tabs { display:flex; gap:6px; border-bottom:1px solid var(--border); margin:18px 0 0; overflow-x:auto; }
+  .tabs button { background:transparent; border:1px solid transparent; border-bottom:none; color:var(--muted);
+    padding:10px 16px; font-size:13.5px; cursor:pointer; border-radius:8px 8px 0 0; font-family:inherit; white-space:nowrap; }
+  .tabs button:hover { color:var(--text); background:rgba(255,255,255,.03); }
+  .tabs button.active { color:var(--text); background:var(--card); border-color:var(--border); font-weight:600; }
+  .panel { display:none; } .panel.active { display:block; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:900px) { .two { grid-template-columns:1fr; } }
+  .kv { display:grid; grid-template-columns:150px 1fr; border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+  .kv > div { padding:7px 10px; border-bottom:1px solid var(--border); font-size:12.8px; }
+  .kv > div:nth-child(odd) { background:#1c2128; color:var(--muted); }
+  .kv > div:nth-last-child(-n+2) { border-bottom:none; }
+  .small { font-size:12px; }
+  @media (max-width:640px) {
+    body { padding:18px 12px 60px; }
+    .kv { grid-template-columns:1fr; }
+    .kv > div:nth-child(odd) { border-bottom:none; padding-bottom:2px; }
+    .kv > div:nth-child(even) { padding-top:2px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Record 桌面端数据表结构</h1>
+<p class="sub">SQLite 主库 · v2 同步元数据 · 分类/墓碑/Base 辅助文件 · 以当前工程代码为准</p>
+
+<div class="tabs">
+  <button type="button" class="active" onclick="show(0)">① 存储总览</button>
+  <button type="button" onclick="show(1)">② SQLite 表结构</button>
+  <button type="button" onclick="show(2)">③ 索引与触发器</button>
+  <button type="button" onclick="show(3)">④ 同步与辅助文件</button>
+  <button type="button" onclick="show(4)">⑤ 数据约定</button>
+</div>
+
+<div class="panel active" id="p0">
+  <h2>存储分层</h2>
+  <div class="stat-row">
+    <div class="stat"><b>7</b><span>SQLite 业务表</span></div>
+    <div class="stat"><b>7</b><span>syncUuid 唯一索引</span></div>
+    <div class="stat"><b>20</b><span>v2 同步触发器</span></div>
+    <div class="stat"><b>v2</b><span>跨端快照版本</span></div>
+  </div>
+
+  <div class="card">
+    <table>
+      <tr><th style="width:180px">层次</th><th style="width:300px">位置</th><th>职责</th></tr>
+      <tr><td><b>SQLite 主库</b></td><td class="mono">Library/Application Support/记账清单/records.db</td><td>账单、工资、年终奖、预算、银行、存款、设置的本地事实数据；开发态使用 <code>记账清单-dev</code></td></tr>
+      <tr><td><b>分类树</b></td><td class="mono">category-custom.json</td><td>自定义分类树；标准格式 <code>{ category: { custom: [...] } }</code>，读取兼容旧数组和 <code>default</code></td></tr>
+      <tr><td><b>分类同步元数据</b></td><td class="mono">category-sync-meta.json</td><td>按「父分类名 + 分类名」保存分类的 syncID、icon、colorHex、order、归档/系统标记</td></tr>
+      <tr><td><b>删除墓碑</b></td><td class="mono">sync-tombstones-v2.json</td><td>v2 删除事件独立持久化，避免被远端旧快照重新插回</td></tr>
+      <tr><td><b>合并 Base</b></td><td class="mono">sync-base-v2-&lt;deviceID&gt;.json</td><td>按远端设备隔离的三方合并基线</td></tr>
+      <tr><td><b>同步目录</b></td><td class="mono">record-state-*.json<br>record-backup-*.json</td><td>v2 状态快照与历史版本；同步目录由用户在设置中选择</td></tr>
+    </table>
+  </div>
+
+  <h2>表清单</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:120px">类型</th><th style="width:220px">表名</th><th style="width:190px">主键</th><th style="width:240px">关联方式</th><th>用途</th></tr>
+      <tr><td><span class="tag green">交易</span></td><td class="mono">record</td><td class="mono">id；syncUuid</td><td class="mono">category / subCategory → 分类名称</td><td>收入与支出流水</td></tr>
+      <tr><td><span class="tag yellow">薪酬</span></td><td class="mono">salary_record</td><td class="mono">id；syncUuid</td><td class="mono">无外键</td><td>工资与个税</td></tr>
+      <tr><td><span class="tag yellow">薪酬</span></td><td class="mono">annual_bonus</td><td class="mono">id；syncUuid</td><td class="mono">无外键</td><td>年终奖与个税</td></tr>
+      <tr><td><span class="tag red">预算</span></td><td class="mono">budget_item</td><td class="mono">id；syncUuid</td><td class="mono">name → 分类名称</td><td>预算项</td></tr>
+      <tr><td><span class="tag blue">资产</span></td><td class="mono">deposit_bank</td><td class="mono">id；syncUuid</td><td class="mono">name ← deposit_record.bankKey</td><td>自定义银行目录</td></tr>
+      <tr><td><span class="tag blue">资产</span></td><td class="mono">deposit_record</td><td class="mono">id；syncUuid</td><td class="mono">bankId / bankKey → deposit_bank</td><td>存款记录</td></tr>
+      <tr><td><span class="tag purple">配置</span></td><td class="mono">app_setting</td><td class="mono">key；syncUuid</td><td class="mono">key/value JSON</td><td>预算与工资设置</td></tr>
+    </table>
+    <div class="note"><b>没有物理外键</b>：账单按分类名称、预算按分类名称、存款按 <code>bankKey</code> 关联；分类树不存在 SQLite 表，保存在 <code>category-custom.json</code>。</div>
+  </div>
+</div>
+
+<div class="panel" id="p1">
+  <h2>SQLite 表结构</h2>
+  <p class="muted">主键为 SQLite 行主键；<code>syncUuid</code> 是跨设备业务身份，<code>syncId</code> 是本地修订序号，两者不是同一概念。</p>
+
+  <div class="tbl-grid">
+    <div class="group-h"><span class="dot-badge" style="background:#2ea043"></span><span>交易数据</span><span class="group-count">1 张</span></div>
+    <div class="group-desc">账单主表；金额方向由 <code>type</code> 表示，分类使用名称引用。</div>
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">record</span><span class="tbl-purpose">账单流水</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">id <span class="pk-tag">PK</span></td><td class="mono">INTEGER</td><td>—</td><td>SQLite 行主键</td></tr>
+        <tr><td class="mono">amount</td><td class="mono">INTEGER</td><td>—</td><td>金额；SQLite 动态类型，可存小数</td></tr>
+        <tr><td class="mono">type</td><td class="mono">TEXT</td><td>—</td><td><code>收入</code> / <code>支出</code></td></tr>
+        <tr><td class="mono">date</td><td class="mono">Date</td><td>—</td><td>账单日期；实际写入毫秒时间戳</td></tr>
+        <tr><td class="mono">category</td><td class="mono">TEXT</td><td>—</td><td>一级分类名称</td></tr>
+        <tr><td class="mono">subCategory</td><td class="mono">TEXT</td><td>—</td><td>子分类名称</td></tr>
+        <tr><td class="mono">remark</td><td class="mono">TEXT</td><td>—</td><td>备注/商户</td></tr>
+        <tr><td class="mono">countInBudget</td><td class="mono">BOOLEAN</td><td>1</td><td>是否计入预算</td></tr>
+        <tr><td class="mono">isDeleted</td><td class="mono">BOOLEAN</td><td>0</td><td>软删除标记</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份，唯一索引</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>字段级合并时间依据，毫秒</td></tr>
+        <tr><td class="mono">deletedAt</td><td class="mono">INTEGER</td><td>null</td><td>同步删除时间，毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td><code>desktop</code> / <code>ios</code></td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>索引</b><code>idx_record_sync_uuid</code>（唯一，非空）</div><div><b>旧数据</b>缺 syncUuid 时迁移会补稳定 UUID。</div></div>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#e3b341"></span><span>薪酬与预算</span><span class="group-count">3 张</span></div>
+    <div class="group-desc">工资、年终奖和预算项；金额字段均为数值，预算按名称关联分类。</div>
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">salary_record</span><span class="tbl-purpose">工资记录</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">id <span class="pk-tag">PK</span></td><td class="mono">INTEGER</td><td>—</td><td>行主键</td></tr>
+        <tr><td class="mono">date</td><td class="mono">INTEGER</td><td>—</td><td>工资日期，毫秒</td></tr>
+        <tr><td class="mono">baseSalary</td><td class="mono">REAL</td><td>0</td><td>基本工资</td></tr>
+        <tr><td class="mono">overtimePay</td><td class="mono">REAL</td><td>0</td><td>加班费</td></tr>
+        <tr><td class="mono">oneTimeBonus</td><td class="mono">REAL</td><td>0</td><td>一次性奖金</td></tr>
+        <tr><td class="mono">socialInsurance</td><td class="mono">REAL</td><td>0</td><td>五险一金</td></tr>
+        <tr><td class="mono">tax</td><td class="mono">REAL</td><td>0</td><td>个税</td></tr>
+        <tr><td class="mono">taxRate</td><td class="mono">REAL</td><td>0</td><td>税率</td></tr>
+        <tr><td class="mono">netPay</td><td class="mono">REAL</td><td>0</td><td>实发工资</td></tr>
+        <tr><td class="mono">taxManual</td><td class="mono">BOOLEAN</td><td>0</td><td>手动微调个税，重算时保持</td></tr>
+        <tr><td class="mono">isDeleted</td><td class="mono">BOOLEAN</td><td>0</td><td>软删除</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>毫秒</td></tr>
+        <tr><td class="mono">deletedAt</td><td class="mono">INTEGER</td><td>null</td><td>毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td>来源端</td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>索引</b><code>idx_salary_record_sync_uuid</code></div></div>
+    </div>
+
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">annual_bonus</span><span class="tbl-purpose">年终奖</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">id <span class="pk-tag">PK</span></td><td class="mono">INTEGER</td><td>—</td><td>行主键</td></tr>
+        <tr><td class="mono">date</td><td class="mono">INTEGER</td><td>—</td><td>发放日期，毫秒</td></tr>
+        <tr><td class="mono">bonus</td><td class="mono">REAL</td><td>0</td><td>奖金</td></tr>
+        <tr><td class="mono">tax</td><td class="mono">REAL</td><td>0</td><td>个税</td></tr>
+        <tr><td class="mono">taxRate</td><td class="mono">REAL</td><td>0</td><td>税率</td></tr>
+        <tr><td class="mono">netPay</td><td class="mono">REAL</td><td>0</td><td>到手金额</td></tr>
+        <tr><td class="mono">isDeleted</td><td class="mono">BOOLEAN</td><td>0</td><td>软删除</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>毫秒</td></tr>
+        <tr><td class="mono">deletedAt</td><td class="mono">INTEGER</td><td>null</td><td>毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td>来源端</td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>索引</b><code>idx_annual_bonus_sync_uuid</code></div></div>
+    </div>
+
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">budget_item</span><span class="tbl-purpose">预算项</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">id <span class="pk-tag">PK</span></td><td class="mono">INTEGER</td><td>—</td><td>行主键</td></tr>
+        <tr><td class="mono">name</td><td class="mono">TEXT</td><td>—</td><td>预算名称，通常对应分类名</td></tr>
+        <tr><td class="mono">amount</td><td class="mono">REAL</td><td>0</td><td>预算金额</td></tr>
+        <tr><td class="mono">isDeleted</td><td class="mono">BOOLEAN</td><td>0</td><td>软删除</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>毫秒</td></tr>
+        <tr><td class="mono">deletedAt</td><td class="mono">INTEGER</td><td>null</td><td>毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td>来源端</td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>索引</b><code>idx_budget_item_sync_uuid</code></div></div>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#1f6feb"></span><span>资产数据</span><span class="group-count">2 张</span></div>
+    <div class="group-desc">银行目录与存款；内置银行由安装包提供，不落 <code>deposit_bank</code>，自定义银行才入库。</div>
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">deposit_bank</span><span class="tbl-purpose">自定义银行目录</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">id <span class="pk-tag">PK</span></td><td class="mono">INTEGER</td><td>—</td><td>行主键</td></tr>
+        <tr><td class="mono">name</td><td class="mono">TEXT</td><td>—</td><td>银行名称，空名银行不展示</td></tr>
+        <tr><td class="mono">icon</td><td class="mono">TEXT</td><td>''</td><td>图标标识</td></tr>
+        <tr><td class="mono">colorHex</td><td class="mono">TEXT</td><td>''</td><td>银行颜色</td></tr>
+        <tr><td class="mono">sortOrder</td><td class="mono">INTEGER</td><td>0</td><td>排序</td></tr>
+        <tr><td class="mono">isDeleted</td><td class="mono">BOOLEAN</td><td>0</td><td>软删除</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>毫秒</td></tr>
+        <tr><td class="mono">deletedAt</td><td class="mono">INTEGER</td><td>null</td><td>毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td>来源端</td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>索引</b><code>idx_deposit_bank_sync_uuid</code></div><div><b>内置银行</b><code>b:&lt;icon&gt;</code>，不存本表。</div></div>
+    </div>
+
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">deposit_record</span><span class="tbl-purpose">存款记录</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">id <span class="pk-tag">PK</span></td><td class="mono">INTEGER</td><td>—</td><td>行主键</td></tr>
+        <tr><td class="mono">bankId</td><td class="mono">INTEGER</td><td>0</td><td>旧版自定义银行行 ID；新版以 bankKey 为准</td></tr>
+        <tr><td class="mono">bankKey</td><td class="mono">TEXT</td><td>''</td><td><code>b:&lt;icon&gt;</code> 内置银行或 <code>c:&lt;id&gt;</code> 自定义银行</td></tr>
+        <tr><td class="mono">startDate</td><td class="mono">INTEGER</td><td>—</td><td>起存日期，毫秒</td></tr>
+        <tr><td class="mono">amount</td><td class="mono">REAL</td><td>0</td><td>本金</td></tr>
+        <tr><td class="mono">years</td><td class="mono">REAL</td><td>0</td><td>存期（年）</td></tr>
+        <tr><td class="mono">rate</td><td class="mono">REAL</td><td>0</td><td>利率百分比</td></tr>
+        <tr><td class="mono">interest</td><td class="mono">REAL</td><td>0</td><td>利息</td></tr>
+        <tr><td class="mono">sortOrder</td><td class="mono">INTEGER</td><td>0</td><td>拖拽排序</td></tr>
+        <tr><td class="mono">isDeleted</td><td class="mono">BOOLEAN</td><td>0</td><td>软删除</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>毫秒</td></tr>
+        <tr><td class="mono">deletedAt</td><td class="mono">INTEGER</td><td>null</td><td>毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td>来源端</td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>索引</b><code>idx_deposit_record_sync_uuid</code></div></div>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#a371f7"></span><span>配置</span><span class="group-count">1 张</span></div>
+    <div class="tbl-card">
+      <div class="tbl-head"><span class="tbl-name">app_setting</span><span class="tbl-purpose">业务设置</span></div>
+      <table>
+        <tr><th style="width:128px">列</th><th style="width:105px">类型</th><th style="width:90px">默认值</th><th>说明</th></tr>
+        <tr class="pk"><td class="mono">key <span class="pk-tag">PK</span></td><td class="mono">TEXT</td><td>—</td><td><code>budget</code> / <code>payroll</code> / <code>overview</code></td></tr>
+        <tr><td class="mono">value</td><td class="mono">TEXT</td><td>''</td><td>JSON 字符串</td></tr>
+        <tr><td class="mono">syncId</td><td class="mono">INTEGER</td><td>0</td><td>本地修订计数</td></tr>
+        <tr><td class="mono">syncUuid <span class="id-tag">ID</span></td><td class="mono">TEXT</td><td>触发器生成</td><td>跨设备身份</td></tr>
+        <tr><td class="mono">updatedAt</td><td class="mono">INTEGER</td><td>触发器生成</td><td>毫秒</td></tr>
+        <tr><td class="mono">originPlatform</td><td class="mono">TEXT</td><td>desktop</td><td>来源端</td></tr>
+      </table>
+      <div class="tbl-foot"><div><b>无 deletedAt</b>；设置项不参与删除墓碑。</div><div><b>索引</b><code>idx_app_setting_sync_uuid</code></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="panel" id="p2">
+  <h2>索引</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:330px">索引</th><th style="width:160px">类型</th><th>说明</th></tr>
+      <tr><td class="mono">idx_record_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>record(syncUuid) WHERE syncUuid IS NOT NULL</code></td></tr>
+      <tr><td class="mono">idx_salary_record_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>salary_record(syncUuid)</code></td></tr>
+      <tr><td class="mono">idx_annual_bonus_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>annual_bonus(syncUuid)</code></td></tr>
+      <tr><td class="mono">idx_budget_item_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>budget_item(syncUuid)</code></td></tr>
+      <tr><td class="mono">idx_deposit_bank_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>deposit_bank(syncUuid)</code></td></tr>
+      <tr><td class="mono">idx_deposit_record_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>deposit_record(syncUuid)</code></td></tr>
+      <tr><td class="mono">idx_app_setting_sync_uuid</td><td>UNIQUE PARTIAL</td><td><code>app_setting(syncUuid)</code></td></tr>
+    </table>
+    <div class="note safe"><b>syncUuid 是跨端身份</b>，不是本地 <code>id</code>。旧数据先由迁移补稳定 UUID，新插入由触发器生成随机 UUID v4。</div>
+  </div>
+
+  <h2>触发器</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:250px">触发器</th><th style="width:110px">时机</th><th>作用</th></tr>
+      <tr><td class="mono">trg_&lt;table&gt;_sync_insert</td><td>AFTER INSERT</td><td>补齐 <code>syncUuid</code>、<code>updatedAt</code>、<code>originPlatform</code>；有删除标记的表同时补 <code>deletedAt</code></td></tr>
+      <tr><td class="mono">trg_&lt;table&gt;_sync_touch</td><td>AFTER UPDATE</td><td>业务更新未显式改 <code>updatedAt</code> 时刷新为当前毫秒时间</td></tr>
+      <tr><td class="mono">trg_&lt;table&gt;_sync_deleted</td><td>AFTER UPDATE OF isDeleted</td><td>软删除/恢复时同步设置或清空 <code>deletedAt</code>；<code>app_setting</code> 没有此触发器</td></tr>
+    </table>
+    <div class="note">业务表各 3 个触发器，共 18 个；<code>app_setting</code> 只有 insert/touch 2 个，合计 20 个。</div>
+  </div>
+
+  <h2>表关系</h2>
+  <div class="two">
+    <div class="rel-card">
+      <div class="rel-title">record → 分类</div>
+      <div class="rel-body"><strong>record.category / subCategory</strong> 保存分类名称；分类树来自 <code>category-custom.json</code>，不是 SQLite 表。改分类名时需要同步改账单中的名称。</div>
+    </div>
+    <div class="rel-card">
+      <div class="rel-title">deposit_record → deposit_bank</div>
+      <div class="rel-body"><strong>bankKey</strong> 为 <code>b:&lt;icon&gt;</code> 时取安装包内置银行；为 <code>c:&lt;id&gt;</code> 时取 <code>deposit_bank.id</code>。<strong>bankId</strong> 仅兼容旧数据。</div>
+    </div>
+    <div class="rel-card">
+      <div class="rel-title">app_setting</div>
+      <div class="rel-body"><strong>budget</strong> 保存预算周期、起止日、收入口径；<strong>payroll</strong> 保存工资个税归属月。值为 JSON。</div>
+    </div>
+    <div class="rel-card">
+      <div class="rel-title">同步元数据</div>
+      <div class="rel-body"><strong>syncUuid</strong> 跨设备身份；<strong>updatedAt</strong> 合并时间；<strong>deletedAt</strong> 删除时间；<strong>originPlatform</strong> 来源端。四者共同参与 v2 合并。</div>
+    </div>
+  </div>
+</div>
+
+<div class="panel" id="p3">
+  <h2>同步与辅助文件</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:250px">文件</th><th style="width:120px">格式</th><th>内容</th></tr>
+      <tr><td class="mono">records.db</td><td>SQLite</td><td>7 张业务表；带 v2 同步列、索引、触发器和唯一约束</td></tr>
+      <tr><td class="mono">category-custom.json</td><td>JSON</td><td>分类树；标准格式 <code>{ category: { custom: [...] } }</code>，兼容旧数组和 <code>default</code></td></tr>
+      <tr><td class="mono">category-sync-meta.json</td><td>JSON</td><td>分类名/父分类到 syncID、icon、colorHex、order、isArchived、isSystem 的映射</td></tr>
+      <tr><td class="mono">sync-tombstones-v2.json</td><td>JSON</td><td>删除墓碑数组：<code>type</code>、<code>syncID</code>、<code>deletedAt</code></td></tr>
+      <tr><td class="mono">sync-base-v2-&lt;deviceID&gt;.json</td><td>JSON</td><td>每个远端设备一份的三方合并 Base</td></tr>
+      <tr><td class="mono">record-state-&lt;deviceID&gt;.json</td><td>JSON</td><td>当前设备 v2 状态快照，供跨端合并</td></tr>
+      <tr><td class="mono">record-backup-*.json</td><td>JSON</td><td>v2 历史版本快照，最多保留 5 份</td></tr>
+      <tr><td class="mono">record_*.db</td><td>SQLite</td><td>旧版整库快照；仅用于整库恢复，不参与 v2 字段级合并</td></tr>
+    </table>
+    <div class="note safe"><b>v2 同步不直接搬 records.db</b>：主库导出 JSON 快照，按 <code>syncUuid</code> 合并；旧 <code>.db</code> 仅做整库恢复。</div>
+  </div>
+
+  <h2>分类文件结构</h2>
+  <pre>{
+  "category": {
+    "custom": [
+      {
+        "label": "餐饮",
+        "value": "餐饮",
+        "children": [
+          { "label": "三餐", "value": "三餐" }
+        ]
+      }
+    ]
+  }
+}</pre>
+  <p class="muted">读取还兼容：旧版直接数组、<code>default</code>、<code>custom</code>、<code>defaultTree</code>。新写入统一 <code>category.custom</code>；移动端旧 .db 侧车读取 <code>default</code>。</p>
+
+  <h2>设置值</h2>
+  <div class="two">
+    <div class="rel-card">
+      <div class="rel-title">app_setting.key = budget</div>
+      <div class="rel-body"><code>{ "cycleEnabled": false, "startDay": 26, "endDay": 25, "incomeMode": "current" }</code></div>
+    </div>
+    <div class="rel-card">
+      <div class="rel-title">app_setting.key = payroll</div>
+      <div class="rel-body"><code>{ "salaryTaxMonthMode": "current" }</code>；可选 <code>previous</code>。</div>
+    </div>
+    <div class="rel-card">
+      <div class="rel-title">app_setting.key = overview</div>
+      <div class="rel-body"><code>{ "includePayroll": true }</code>；控制工资/年终奖是否计入总览及分析收入，参与 v2 的 <code>payrollSettings.includePayroll</code>。</div>
+    </div>
+  </div>
+</div>
+
+<div class="panel" id="p4">
+  <h2>数据约定</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:190px">口径</th><th>说明</th></tr>
+      <tr><td><b>主键</b></td><td><code>id</code> 或 <code>key</code> 指本机行身份；<code>syncUuid</code> 才是跨设备身份。两者不能互相替代。</td></tr>
+      <tr><td><b>时间</b></td><td><code>date</code>、<code>startDate</code>、<code>updatedAt</code>、<code>deletedAt</code> 实际存毫秒时间戳；<code>record.date</code> 声明为 Date，但写入仍按毫秒数值处理。</td></tr>
+      <tr><td><b>金额</b></td><td>业务金额使用数值；<code>record.amount</code> 声明为 INTEGER，但 SQLite 动态类型允许小数，实际按金额写入。</td></tr>
+      <tr><td><b>删除</b></td><td>业务表使用 <code>isDeleted</code> + <code>deletedAt</code> 软删除；v2 删除同时写 <code>sync-tombstones-v2.json</code>，避免远端旧快照回流。</td></tr>
+      <tr><td><b>分类</b></td><td>分类树不在 SQLite 表里；账单/预算按分类名称引用，分类同步身份保存在 <code>category-sync-meta.json</code>。</td></tr>
+      <tr><td><b>银行</b></td><td>内置银行来自安装包 preset，不落 <code>deposit_bank</code>；<code>deposit_bank</code> 只保存自定义银行。空名银行不展示。</td></tr>
+      <tr><td><b>旧数据</b></td><td>旧库补齐 v2 列后，缺失的 <code>syncUuid</code> 由迁移按字段派生稳定 UUID；新插入记录由触发器生成随机 UUID。</td></tr>
+      <tr><td><b>v2 合并</b></td><td>以 <code>Base + Local + Remote</code> 做字段级合并；没有 Base 时，一边为空、一边有值不视为冲突。</td></tr>
+    </table>
+  </div>
+</div>
+</div>
+
+<script>
+function show(index) {
+  var tabs = document.querySelectorAll('.tabs button');
+  var panels = document.querySelectorAll('.panel');
+  for (var i = 0; i < tabs.length; i += 1) {
+    tabs[i].classList.toggle('active', i === index);
+    panels[i].classList.toggle('active', i === index);
+  }
+}
+</script>
+</body>
+</html>

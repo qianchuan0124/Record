@@ -128,6 +128,7 @@ function handleClickAll() {
   categoryFilter.value?.cleanValues();
   typeFilter.value?.cleanValues();
   remarkFilter.value?.cleanValues();
+  timeFilter.value?.cleanValues();
   emitFilterChanged();
 }
 
@@ -248,6 +249,10 @@ function refreshInfos() {
     updateDisplayValues(JSON.stringify(filter));
 }
 
+function refreshOverviewSummary() {
+  updateDisplayValues(JSON.stringify(currentFilter.value));
+}
+
 function registerNotify() {
   notifyCenter.on(NotifyType.CREATE_RECORD_SUCCESS, (record: Record) => {
     onRecordChanged(record);
@@ -258,12 +263,14 @@ function registerNotify() {
   notifyCenter.on(NotifyType.DELETE_RECORD_SUCCESS, (record: Record) => {
     onRecordChanged(record);
   });
+  notifyCenter.on(NotifyType.OVERVIEW_SETTINGS_CHANGED, refreshOverviewSummary);
 }
 
 function disableNotify() {
   notifyCenter.off(NotifyType.CREATE_RECORD_SUCCESS, onRecordChanged);
   notifyCenter.off(NotifyType.UPDATE_RECORD_SUCCESS, onRecordChanged);
   notifyCenter.off(NotifyType.DELETE_RECORD_SUCCESS, onRecordChanged);
+  notifyCenter.off(NotifyType.OVERVIEW_SETTINGS_CHANGED, refreshOverviewSummary);
 }
 
 onDeactivated(() => {
@@ -280,6 +287,7 @@ notifyCenter.on(NotifyType.IMPORT_DATA_SUCCESS, loadData);
 function loadData() {
   currentDate.value = new Date();
   const [startTime, endTime] = getFirstAndLastDate(currentDate.value);
+  timeFilter.value?.cleanValues();
   updateTime(startTime, endTime);
   lastFilterSnapshot = buildFilterSnapshot();
 }

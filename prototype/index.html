@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>记账清单 · 桌面端实际界面</title>
+  <link rel="stylesheet" href="./actual-board.css">
+</head>
+<body>
+  <header class="board-header">
+    <div class="brand"><span class="dot">记</span>记账清单 <span class="en">Record Desktop</span></div>
+    <h1>桌面端实际界面 <span class="version">v2</span></h1>
+    <p class="sub">直接对齐当前桌面 App 的实际实现：总览、筛选、行内编辑、待确认、薪酬、预算、存款、分析、设置及其实际弹层。截图来自当前运行中的开发版窗口，不再使用重新设计的示意界面。</p>
+    <div class="meta">
+      <span class="pill">窗口截图 · 1440 × 870</span>
+      <span class="pill">5 个一级页面 · 15 张实际界面</span>
+      <span class="pill">开发版 · 测试数据</span>
+      <span class="pill">Electron + Vue 3</span>
+    </div>
+  </header>
+
+  <nav class="board-nav">
+    <a href="#g-dashboard">01 总览 / 账单</a>
+    <a href="#g-payroll">02 薪酬</a>
+    <a href="#g-deposit">03 存款</a>
+    <a href="#g-analysis">04 分析</a>
+    <a href="#g-settings">05 设置</a>
+  </nav>
+
+  <main id="board">
+    <section class="group" id="g-dashboard">
+      <div class="group-head"><span class="group-num">01</span><div><h2>总览 / 账单</h2><p>当前 App 的总览页、分类筛选、账单行内编辑和待确认账单面板。</p></div></div>
+      <div class="screens">
+        <figure>
+          <div class="shot"><img src="./images/app-01-dashboard.png" alt="总览"></div>
+          <figcaption><b>总览 <span class="tagline">默认入口</span></b>左侧为总览、薪酬、存款、分析、设置五项导航；顶部是常驻快速记账区，下面是账目清单，按日期分组并支持折叠。所有数值来自当前测试数据。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-08-filter.png" alt="分类筛选"></div>
+          <figcaption><b>分类筛选 <span class="tagline">分类下拉</span></b>点击「分类」展开当前实际分类菜单，包含餐饮、交通、购物、居家、人情、医疗等一级分类，带子级箭头。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-09-record-edit.png" alt="账单行内编辑"></div>
+          <figcaption><b>账单行内编辑 <span class="tagline">点击行展开</span></b>点击账单行后就地展开编辑区：分类、类别、金额、时间、备注、计入预算开关，以及删除 / 保存操作；不是额外弹窗。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-10-pending.png" alt="待确认账单"></div>
+          <figcaption><b>待确认账单 <span class="tagline">右侧面板</span></b>点击右下角「待确认 7」后，右侧滑出实际待确认面板，可逐条核对并全部添加。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="group" id="g-payroll">
+      <div class="group-head"><span class="group-num">02</span><div><h2>薪酬</h2><p>当前薪酬页的工资表和底部分类预算，以及工资编辑、设置预算两个实际弹层。</p></div></div>
+      <div class="screens">
+        <figure>
+          <div class="shot"><img src="./images/app-02-payroll.png" alt="薪酬"></div>
+          <figcaption><b>薪酬 <span class="tagline">工资 · 年终奖</span></b>顶部是本年收入、本年个税和「计入总览」开关；主体是工资 / 年终奖表格；底部是本月预算卡，包含账期、收支口径和 7 个分类预算。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-11-payroll-edit.png" alt="编辑工资"></div>
+          <figcaption><b>编辑工资 <span class="tagline">实际弹窗</span></b>点击工资行「编辑」打开的实际表单：时间、算税月份、基本工资、五险一金、加班费、一次性奖金、税额、税率和实际到手。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-12-budget.png" alt="设置预算"></div>
+          <figcaption><b>设置预算 <span class="tagline">右侧抽屉</span></b>点击薪酬页右下角设置预算按钮打开的实际抽屉，按分类维护预算金额，支持删除和添加预算项。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="group" id="g-deposit">
+      <div class="group-head"><span class="group-num">03</span><div><h2>存款</h2><p>当前存款列表、增加存款信息和增加银行信息两个实际弹窗。</p></div></div>
+      <div class="screens">
+        <figure>
+          <div class="shot"><img src="./images/app-13-deposit.png" alt="存款"></div>
+          <figcaption><b>存款 <span class="tagline">列表</span></b>顶部统计银行数、存款笔数、总金额和总利息；表格展示银行、金额、存入时间、年限、到期时间、利率与利息；底部是已存款银行和新增入口。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-14-deposit-add.png" alt="增加存款信息"></div>
+          <figcaption><b>增加存款信息 <span class="tagline">自动算息</span></b>当前实际表单：选择银行、存款时间、金额、年限、利率后自动展示利息和到期时间，底部取消 / 保存。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-15-bank-add.png" alt="增加银行信息"></div>
+          <figcaption><b>增加银行信息 <span class="tagline">自定义银行</span></b>当前实际弹窗只保留银行名称输入，并提示自定义银行使用默认图标、内置银行可直接在存款中选择。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="group" id="g-analysis">
+      <div class="group-head"><span class="group-num">04</span><div><h2>分析</h2><p>当前 App 的分析三段：概览、年度、时间线。</p></div></div>
+      <div class="screens">
+        <figure>
+          <div class="shot"><img src="./images/app-04-analysis-overview.png" alt="分析概览"></div>
+          <figcaption><b>分析 · 概览 <span class="tagline">饼图</span></b>顶部分段切换概览 / 年度 / 时间线；概览使用分类图例、支出饼图和总计数字展示结构，没有额外时间选择器。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-05-analysis-year.png" alt="分析年度"></div>
+          <figcaption><b>分析 · 年度 <span class="tagline">堆叠柱状图</span></b>当前年度的实际布局：开始 / 结束年份、支出 / 收入切换、分类图例和年度堆叠柱状图。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-06-analysis-timeline.png" alt="分析时间线"></div>
+          <figcaption><b>分析 · 时间线 <span class="tagline">年度事件</span></b>按年份展示最后一笔、最大一笔、大额支出和收入事件，左侧时间轴连接，右侧是事件卡片。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="group" id="g-settings">
+      <div class="group-head"><span class="group-num">05</span><div><h2>设置 / iCloud 同步</h2><p>当前设置页与 iCloud 同步记录界面：数据处理、同步版本列表和自定义分类。</p></div></div>
+      <div class="screens">
+        <figure>
+          <div class="shot"><img src="./images/app-07-settings.png" alt="设置"></div>
+          <figcaption><b>设置 <span class="tagline">当前实现</span></b>左列是数据处理和 iCloud 同步，右列是自定义分类树；顶部保留移动端、更新反馈入口。当前版本没有独立的设置子页面，分类与同步状态都在这张页面内展开。</figcaption>
+        </figure>
+        <figure>
+          <div class="shot"><img src="./images/app-17-sync-records.png" alt="iCloud 同步记录"></div>
+          <figcaption><b>iCloud 同步记录 <span class="tagline">版本选择</span></b>点击设置页「同步」后打开的实际版本选择界面：按版本、设备、记录数、工资、年终奖、预算、存款、分类、大小列出本机与云端快照，括号内为该版本相对本机的条数差异。</figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

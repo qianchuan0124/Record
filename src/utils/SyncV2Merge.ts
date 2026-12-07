@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { getDb, userDataPath, customCategoryPath } from "@/db/Database";
+import { getDb, userDataPath, customCategoryPath, fetchOverviewSettings, saveOverviewSettings, clearOverviewSettingsCache } from "@/db/Database";
 import {
     exportV2Payload,
     saveCategoryMetaFromList,
@@ -332,7 +332,7 @@ function isBlankValue(value: any): boolean {
         return value.trim() === "";
     }
     if (typeof value === "number") {
-        return !isFinite(value) || value === 0;
+        return !isFinite(value);
     }
     if (Array.isArray(value)) {
         return value.length === 0;
@@ -340,17 +340,43 @@ function isBlankValue(value: any): boolean {
     return false;
 }
 
-function mergeField<T>(ctx: MergeContext, entityType: string, syncID: string, field: string, label: string, local: T, remote: T, base: T | undefined): T {
+function isBlankOrder(value: any): boolean {
+    if (value === undefined || value === null) {
+        return true;
+    }
+    if (typeof value === "number") {
+        return !isFinite(value) || value === 0;
+    }
+    if (typeof value === "string") {
+        return value.trim() === "";
+    }
+    return false;
+}
+
+function isBlankZero(value: any): boolean {
+    if (value === undefined || value === null) {
+        return true;
+    }
+    if (typeof value === "number") {
+        return !isFinite(value) || value === 0;
+    }
+    if (typeof value === "string") {
+        return value.trim() === "";
+    }
+    return false;
+}
+
+function mergeField<T>(ctx: MergeContext, entityType: string, syncID: string, field: string, label: string, local: T, remote: T, base: T | undefined, blank: (value: any) => boolean = isBlankValue): T {
     if (JSON.stringify(local) === JSON.stringify(remote)) {
         return local;
     }
     if (base === undefined) {
         // 首次合并（没有 base）：只有"两边都有值且不同"才算冲突，
         // 一边为空直接采用另一边的值，避免把"还没填"当成冲突。
-        if (isBlankValue(local) && !isBlankValue(remote)) {
+        if (blank(local) && !blank(remote)) {
             return remote;
         }
-        if (isBlankValue(remote) && !isBlankValue(local)) {
+        if (blank(remote) && !blank(local)) {
             return local;
         }
         conflict(ctx, entityType, syncID, field, label, local, remote);
@@ -363,6 +389,27 @@ function mergeField<T>(ctx: MergeContext, entityType: string, syncID: string, fi
         return local;
     }
     conflict(ctx, entityType, syncID, field, label, local, remote);
+    return local;
+}
+
+function mergeTaxManual(local: boolean, remote: any, base: any): boolean {
+    if (remote === undefined || remote === null) {
+        return local;
+    }
+    const remoteManual = !!remote;
+    if (remoteManual === local) {
+        return local;
+    }
+    if (base === undefined || base === null) {
+        return local || remoteManual;
+    }
+    const baseManual = !!base;
+    if (local === baseManual) {
+        return remoteManual;
+    }
+    if (remoteManual === baseManual) {
+        return local;
+    }
     return local;
 }
 
@@ -622,6 +669,9 @@ async function mergeBanks(ctx: MergeContext) {
         }
         const local = localById.get(syncID);
         const base = baseById.get(syncID);
+        if (!local && !String(remote.name || "").trim()) {
+            continue;
+        }
         if (!local) {
             const bankValues = [
                 timeOf(remote.updatedAt),
@@ -647,10 +697,12 @@ async function mergeBanks(ctx: MergeContext) {
             }
             continue;
         }
-        const name = mergeField(ctx, "bank", syncID, "name", "银行名称", String(local.name || ""), String(remote.name || ""), base ? base.name : undefined);
+        const name = String(remote.name || "").trim()
+            ? mergeField(ctx, "bank", syncID, "name", "银行名称", String(local.name || ""), String(remote.name || ""), base ? base.name : undefined)
+            : String(local.name || "");
         const icon = mergeField(ctx, "bank", syncID, "icon", "银行图标", String(local.icon || ""), String(remote.icon || ""), base ? base.icon : undefined);
         const colorHex = mergeField(ctx, "bank", syncID, "colorHex", "银行颜色", String(local.colorHex || ""), String(remote.colorHex || ""), base ? base.colorHex : undefined);
-        const order = mergeField(ctx, "bank", syncID, "order", "银行排序", Number(local.sortOrder) || 0, Number(remote.order) || 0, base ? Number(base.order) : undefined);
+        const order = mergeField(ctx, "bank", syncID, "order", "银行排序", Number(local.sortOrder) || 0, Number(remote.order) || 0, base ? Number(base.order) : undefined, isBlankOrder);
         const changed = name !== String(local.name || "") || icon !== String(local.icon || "") || colorHex !== String(local.colorHex || "") || Number(order) !== Number(local.sortOrder || 0);
         const nextUpdatedAt = Math.max(timeOf(local.updatedAt), timeOf(remote.updatedAt));
         if (!changed && nextUpdatedAt === timeOf(local.updatedAt)) {
@@ -794,19 +846,22 @@ async function mergeDeposits(ctx: MergeContext) {
             }
             continue;
         }
-        const bankName = mergeField(ctx, "deposit", syncID, "bankName", "银行", String(local.bankName || ""), String(remote.bankName || ""), base ? base.bankName : undefined);
+        const mergedBankName = mergeField(ctx, "deposit", syncID, "bankName", "银行", String(local.bankName || ""), String(remote.bankName || ""), base ? base.bankName : undefined);
+        const bankName = String(remote.bankName || "").trim() ? mergedBankName : String(local.bankName || "");
         const startDate = mergeDateField(ctx, "deposit", syncID, "startDate", "起存日", new Date(Number(local.startDate)).toISOString(), remote.startDate, base ? base.startDate : undefined);
         const amount = mergeField(ctx, "deposit", syncID, "amount", "本金", Number(local.amount) || 0, Number(remote.amount) || 0, base ? Number(base.amount) : undefined);
-        const years = mergeField(ctx, "deposit", syncID, "years", "存期", Number(local.years) || 0, Number(remote.years) || 0, base ? Number(base.years) : undefined);
-        const rate = mergeField(ctx, "deposit", syncID, "rate", "利率", Number(local.rate) || 0, Number(remote.rate) || 0, base ? Number(base.rate) : undefined);
+        const years = mergeField(ctx, "deposit", syncID, "years", "存期", Number(local.years) || 0, Number(remote.years) || 0, base ? Number(base.years) : undefined, isBlankZero);
+        const rate = mergeField(ctx, "deposit", syncID, "rate", "利率", Number(local.rate) || 0, Number(remote.rate) || 0, base ? Number(base.rate) : undefined, isBlankZero);
         const interest = mergeField(ctx, "deposit", syncID, "interest", "利息", Number(local.interest) || 0, Number(remote.interest) || 0, base ? Number(base.interest) : undefined);
-        const order = mergeField(ctx, "deposit", syncID, "order", "排序", Number(local.sortOrder) || 0, Number(remote.order) || 0, base ? Number(base.order) : undefined);
+        const order = mergeField(ctx, "deposit", syncID, "order", "排序", Number(local.sortOrder) || 0, Number(remote.order) || 0, base ? Number(base.order) : undefined, isBlankOrder);
         const changed = bankName !== String(local.bankName || "") || timeOf(startDate) !== timeOf(new Date(Number(local.startDate)).toISOString()) || Number(amount) !== Number(local.amount || 0) || Number(years) !== Number(local.years || 0) || Number(rate) !== Number(local.rate || 0) || Number(interest) !== Number(local.interest || 0) || Number(order) !== Number(local.sortOrder || 0);
         const nextUpdatedAt = Math.max(timeOf(local.updatedAt), timeOf(remote.updatedAt));
         if (!changed && nextUpdatedAt === timeOf(local.updatedAt)) {
             continue;
         }
-        const bank = await bankTargetForName(bankName);
+        const bank = String(bankName || "").trim()
+            ? await bankTargetForName(bankName)
+            : { bankId: Number(local.bankId) || 0, bankKey: String(local.bankKey || "") };
         await run(
             `UPDATE deposit_record SET bankId = ?, bankKey = ?, startDate = ?, amount = ?, years = ?, rate = ?, interest = ?, sortOrder = ?, updatedAt = ?, syncId = syncId + 1 WHERE id = ?`,
             [bank.bankId, bank.bankKey, timeOf(startDate), amount, years, rate, interest, order, nextUpdatedAt, local.id]
@@ -843,7 +898,7 @@ async function applyPayrollTombstone(table: string, type: string, ctx: MergeCont
 }
 
 async function mergePayroll(ctx: MergeContext) {
-    const localSalaries = await queryAll("SELECT id, syncUuid, updatedAt, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate FROM salary_record WHERE isDeleted = 0 AND syncUuid IS NOT NULL", []);
+    const localSalaries = await queryAll("SELECT id, syncUuid, updatedAt, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, taxManual FROM salary_record WHERE isDeleted = 0 AND syncUuid IS NOT NULL", []);
     const localSalaryById = new Map<string, any>();
     for (const row of localSalaries) {
         localSalaryById.set(String(row.syncUuid), row);
@@ -881,17 +936,18 @@ async function mergePayroll(ctx: MergeContext) {
                 Number(remote.tax) || 0,
                 Number(remote.taxRate) || 0,
                 netPay,
+                remote.taxManual === true ? 1 : 0,
             ];
             const deleted = await queryAll("SELECT id FROM salary_record WHERE syncUuid = ? LIMIT 1", [syncID]);
             if (deleted.length > 0) {
                 await run(
-                    "UPDATE salary_record SET updatedAt = ?, deletedAt = NULL, originPlatform = ?, date = ?, baseSalary = ?, overtimePay = ?, oneTimeBonus = ?, socialInsurance = ?, tax = ?, taxRate = ?, netPay = ?, isDeleted = 0, syncId = syncId + 1 WHERE id = ?",
+                    "UPDATE salary_record SET updatedAt = ?, deletedAt = NULL, originPlatform = ?, date = ?, baseSalary = ?, overtimePay = ?, oneTimeBonus = ?, socialInsurance = ?, tax = ?, taxRate = ?, netPay = ?, taxManual = ?, isDeleted = 0, syncId = syncId + 1 WHERE id = ?",
                     [...salaryValues, deleted[0].id]
                 );
                 ctx.report.updatedPayroll += 1;
             } else {
                 await run(
-                    "INSERT INTO salary_record (updatedAt, originPlatform, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, netPay, isDeleted, syncUuid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                    "INSERT INTO salary_record (updatedAt, originPlatform, date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, netPay, taxManual, isDeleted, syncUuid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
                     [...salaryValues, syncID]
                 );
                 ctx.report.insertedPayroll += 1;
@@ -904,16 +960,17 @@ async function mergePayroll(ctx: MergeContext) {
         const oneTimeBonus = mergeField(ctx, "salary", syncID, "oneTimeBonus", "一次性奖金", Number(local.oneTimeBonus) || 0, Number(remote.oneTimeBonus) || 0, base ? Number(base.oneTimeBonus) : undefined);
         const socialInsurance = mergeField(ctx, "salary", syncID, "socialInsurance", "五险一金", Number(local.socialInsurance) || 0, Number(remote.socialInsurance) || 0, base ? Number(base.socialInsurance) : undefined);
         const tax = mergeField(ctx, "salary", syncID, "tax", "个税", Number(local.tax) || 0, Number(remote.tax) || 0, base ? Number(base.tax) : undefined);
-        const taxRate = mergeField(ctx, "salary", syncID, "taxRate", "税率", Number(local.taxRate) || 0, Number(remote.taxRate) || 0, base ? Number(base.taxRate) : undefined);
+        const taxRate = mergeField(ctx, "salary", syncID, "taxRate", "税率", Number(local.taxRate) || 0, Number(remote.taxRate) || 0, base ? Number(base.taxRate) : undefined, isBlankZero);
+        const taxManual = mergeTaxManual(Number(local.taxManual) === 1, remote.taxManual, base ? base.taxManual : undefined);
         const netPay = baseSalary + overtimePay + oneTimeBonus - socialInsurance - tax;
-        const changed = timeOf(date) !== timeOf(new Date(Number(local.date)).toISOString()) || baseSalary !== Number(local.baseSalary || 0) || overtimePay !== Number(local.overtimePay || 0) || oneTimeBonus !== Number(local.oneTimeBonus || 0) || socialInsurance !== Number(local.socialInsurance || 0) || tax !== Number(local.tax || 0) || taxRate !== Number(local.taxRate || 0);
+        const changed = timeOf(date) !== timeOf(new Date(Number(local.date)).toISOString()) || baseSalary !== Number(local.baseSalary || 0) || overtimePay !== Number(local.overtimePay || 0) || oneTimeBonus !== Number(local.oneTimeBonus || 0) || socialInsurance !== Number(local.socialInsurance || 0) || tax !== Number(local.tax || 0) || taxRate !== Number(local.taxRate || 0) || taxManual !== (Number(local.taxManual) === 1);
         const nextUpdatedAt = Math.max(timeOf(local.updatedAt), timeOf(remote.updatedAt));
         if (!changed && nextUpdatedAt === timeOf(local.updatedAt)) {
             continue;
         }
         await run(
-            "UPDATE salary_record SET date = ?, baseSalary = ?, overtimePay = ?, oneTimeBonus = ?, socialInsurance = ?, tax = ?, taxRate = ?, netPay = ?, updatedAt = ?, syncId = syncId + 1 WHERE id = ?",
-            [timeOf(date), baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, netPay, nextUpdatedAt, local.id]
+            "UPDATE salary_record SET date = ?, baseSalary = ?, overtimePay = ?, oneTimeBonus = ?, socialInsurance = ?, tax = ?, taxRate = ?, netPay = ?, taxManual = ?, updatedAt = ?, syncId = syncId + 1 WHERE id = ?",
+            [timeOf(date), baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, netPay, taxManual ? 1 : 0, nextUpdatedAt, local.id]
         );
         if (changed) {
             ctx.report.updatedPayroll += 1;
@@ -976,7 +1033,7 @@ async function mergePayroll(ctx: MergeContext) {
         const date = mergeDateField(ctx, "bonus", syncID, "date", "日期", new Date(Number(local.date)).toISOString(), remote.date, base ? base.date : undefined);
         const bonus = mergeField(ctx, "bonus", syncID, "bonus", "奖金", Number(local.bonus) || 0, Number(remote.bonus) || 0, base ? Number(base.bonus) : undefined);
         const tax = mergeField(ctx, "bonus", syncID, "tax", "个税", Number(local.tax) || 0, Number(remote.tax) || 0, base ? Number(base.tax) : undefined);
-        const taxRate = mergeField(ctx, "bonus", syncID, "taxRate", "税率", Number(local.taxRate) || 0, Number(remote.taxRate) || 0, base ? Number(base.taxRate) : undefined);
+        const taxRate = mergeField(ctx, "bonus", syncID, "taxRate", "税率", Number(local.taxRate) || 0, Number(remote.taxRate) || 0, base ? Number(base.taxRate) : undefined, isBlankZero);
         const changed = timeOf(date) !== timeOf(new Date(Number(local.date)).toISOString()) || bonus !== Number(local.bonus || 0) || tax !== Number(local.tax || 0) || taxRate !== Number(local.taxRate || 0);
         const nextUpdatedAt = Math.max(timeOf(local.updatedAt), timeOf(remote.updatedAt));
         if (!changed && nextUpdatedAt === timeOf(local.updatedAt)) {
@@ -1058,12 +1115,26 @@ async function mergePayroll(ctx: MergeContext) {
     await applyPayrollTombstone("budget_item", "budget", ctx, localBudgetById);
 }
 
+function categoryKey(item: any): string {
+    return `${String(item && item.parentName ? item.parentName : "")}\u0001${String(item && item.name ? item.name : "")}`;
+}
+
+function isMobilePlatform(platform: any): boolean {
+    const value = String(platform || "").toLowerCase();
+    return value === "ios" || value === "android" || value === "mobile";
+}
+
 async function mergeCategories(ctx: MergeContext) {
     const renames: Array<{ parent: string | null; oldName: string; newName: string }> = [];
     const localByID = new Map<string, any>();
+    const localByKey = new Map<string, any>();
     for (const row of ctx.local.categories || []) {
         if (row.syncID) {
             localByID.set(String(row.syncID), row);
+        }
+        const key = categoryKey(row);
+        if (!localByKey.has(key)) {
+            localByKey.set(key, row);
         }
     }
     const baseByID = new Map<string, any>();
@@ -1073,6 +1144,7 @@ async function mergeCategories(ctx: MergeContext) {
         }
     }
     const merged: any[] = [];
+    const mergedKeys = new Set<string>();
     for (const remote of ctx.remote.categories || []) {
         const syncID = String(remote.syncID || "");
         if (!syncID) {
@@ -1082,7 +1154,17 @@ async function mergeCategories(ctx: MergeContext) {
             continue;
         }
         forgetSupersededTombstone(ctx, "category", syncID, remote.updatedAt);
-        const local = localByID.get(syncID);
+        let local = localByID.get(syncID);
+        if (!local) {
+            const key = categoryKey(remote);
+            if (mergedKeys.has(key)) {
+                continue;
+            }
+            local = localByKey.get(key);
+        }
+        if (local && mergedKeys.has(categoryKey(local))) {
+            continue;
+        }
         const remoteStone = remoteTombstoneFor(ctx, "category", syncID);
         if (remoteStone) {
             if (local && (baseHasTombstone(ctx, "category", syncID) || timeOf(local.updatedAt) > timeOf(remoteStone.deletedAt))) {
@@ -1090,6 +1172,7 @@ async function mergeCategories(ctx: MergeContext) {
                     conflict(ctx, "category", syncID, "deleted", "分类删除", "保留本机修改", "删除");
                     forgetSupersededTombstone(ctx, "category", syncID, local.updatedAt);
                 }
+                mergedKeys.add(categoryKey(local));
                 merged.push(local);
             } else {
                 rememberPersistedTombstone(ctx, "category", syncID, remoteStone.deletedAt);
@@ -1101,6 +1184,7 @@ async function mergeCategories(ctx: MergeContext) {
             continue;
         }
         if (!local) {
+            mergedKeys.add(categoryKey(remote));
             merged.push(remote);
             ctx.report.insertedCategories += 1;
             continue;
@@ -1108,22 +1192,28 @@ async function mergeCategories(ctx: MergeContext) {
         const item = { ...local };
         const oldName = String(local.name || "");
         const baseCategory = baseByID.get(syncID);
+        const remoteIsMobile = isMobilePlatform(ctx.remote.platform || remote.originPlatform);
         item.name = mergeField(ctx, "category", syncID, "name", "分类名称", oldName, String(remote.name || ""), baseCategory ? baseCategory.name : undefined);
-        item.parentName = mergeField(ctx, "category", syncID, "parentName", "父分类", local.parentName || "", remote.parentName || "", baseCategory ? baseCategory.parentName : undefined) || null;
+        if (remoteIsMobile) {
+            item.parentName = remote.parentName || null;
+        } else {
+            item.parentName = mergeField(ctx, "category", syncID, "parentName", "父分类", local.parentName || "", remote.parentName || "", baseCategory ? baseCategory.parentName : undefined) || null;
+        }
         if (oldName !== item.name) {
             renames.push({ parent: local.parentName || null, oldName, newName: item.name });
         }
         // A：图标 / 颜色 / 排序只是两端的展示默认值不同，不报冲突（规则见 mergeCategoryMetaField）。
         item.icon = mergeCategoryMetaField(syncID, String(local.icon || ""), String(remote.icon || ""), baseCategory ? String(baseCategory.icon || "") : undefined, isBlankValue);
         item.colorHex = mergeCategoryMetaField(syncID, String(local.colorHex || ""), String(remote.colorHex || ""), baseCategory ? String(baseCategory.colorHex || "") : undefined, isBlankValue);
-        item.order = mergeCategoryMetaField(syncID, Number(local.order) || 0, Number(remote.order) || 0, baseCategory ? Number(baseCategory.order) : undefined, isBlankValue);
-        item.isArchived = mergeField(ctx, "category", syncID, "isArchived", "归档", !!local.isArchived, !!remote.isArchived, baseCategory ? !!baseCategory.isArchived : undefined);
+        item.order = mergeCategoryMetaField(syncID, Number(local.order) || 0, Number(remote.order) || 0, baseCategory ? Number(baseCategory.order) : undefined, isBlankOrder);
+        item.isArchived = remoteIsMobile ? !!remote.isArchived : mergeField(ctx, "category", syncID, "isArchived", "归档", !!local.isArchived, !!remote.isArchived, baseCategory ? !!baseCategory.isArchived : undefined);
         // isSystem 由两端各自判断：iOS 把种子分类全部标成系统分类，桌面按自己的元数据决定，
         // 因此已有分类始终保留本机取值，既不跟随远端也不报冲突（新插入分类仍沿用远端值）。
         item.isSystem = !!local.isSystem;
         const changed = item.name !== local.name || (item.parentName || "") !== (local.parentName || "") || item.icon !== local.icon || item.colorHex !== local.colorHex || Number(item.order) !== Number(local.order) || !!item.isArchived !== !!local.isArchived;
         item.updatedAt = maxIso(local.updatedAt, remote.updatedAt);
         item.originPlatform = local.originPlatform || remote.originPlatform || "desktop";
+        mergedKeys.add(categoryKey(item));
         merged.push(item);
         if (changed) {
             ctx.report.updatedCategories += 1;
@@ -1131,6 +1221,9 @@ async function mergeCategories(ctx: MergeContext) {
     }
     for (const local of localByID.values()) {
         if (merged.some((item) => String(item.syncID) === String(local.syncID))) {
+            continue;
+        }
+        if (mergedKeys.has(categoryKey(local))) {
             continue;
         }
         const stone = remoteTombstoneFor(ctx, "category", String(local.syncID));
@@ -1143,6 +1236,7 @@ async function mergeCategories(ctx: MergeContext) {
                 continue;
             }
         }
+        mergedKeys.add(categoryKey(local));
         merged.push(local);
     }
     for (const rename of renames) {
@@ -1204,13 +1298,36 @@ function mergeSettings(ctx: MergeContext) {
         const local = ctx.local.budgetSettings || { cycleEnabled: false, startDay: 26, endDay: 25, incomeMode: "current" };
         const base = ctx.base && ctx.base.budgetSettings;
         const cycleEnabled = mergeField(ctx, "setting", "budget", "cycleEnabled", "预算周期", local.cycleEnabled, ctx.remote.budgetSettings.cycleEnabled, base ? base.cycleEnabled : undefined);
-        const startDay = mergeField(ctx, "setting", "budget", "startDay", "预算开始日", local.startDay, ctx.remote.budgetSettings.startDay, base ? base.startDay : undefined);
-        const endDay = mergeField(ctx, "setting", "budget", "endDay", "预算结束日", local.endDay, ctx.remote.budgetSettings.endDay, base ? base.endDay : undefined);
+        const startDay = mergeField(ctx, "setting", "budget", "startDay", "预算开始日", local.startDay, ctx.remote.budgetSettings.startDay, base ? base.startDay : undefined, isBlankZero);
+        const endDay = mergeField(ctx, "setting", "budget", "endDay", "预算结束日", local.endDay, ctx.remote.budgetSettings.endDay, base ? base.endDay : undefined, isBlankZero);
         const incomeMode = mergeField(ctx, "setting", "budget", "incomeMode", "收入口径", local.incomeMode, ctx.remote.budgetSettings.incomeMode, base ? base.incomeMode : undefined);
         const merged = { cycleEnabled, startDay, endDay, incomeMode };
         return JSON.stringify(merged) === JSON.stringify(local) ? null : merged;
     }
     return null;
+}
+
+async function mergeOverviewSettings(ctx: MergeContext, preview: boolean) {
+    const remote = ctx.remote.payrollSettings;
+    if (!remote || typeof remote.includePayroll !== "boolean") {
+        return;
+    }
+    const local = await fetchOverviewSettings();
+    const base = ctx.base && ctx.base.payrollSettings;
+    const baseValue = base && typeof base.includePayroll === "boolean" ? base.includePayroll : undefined;
+    let includePayroll: boolean;
+    if (baseValue === undefined) {
+        includePayroll = remote.includePayroll;
+    } else if (local.includePayroll === baseValue) {
+        includePayroll = remote.includePayroll;
+    } else if (remote.includePayroll === baseValue) {
+        includePayroll = local.includePayroll;
+    } else {
+        includePayroll = local.includePayroll;
+    }
+    if (!preview && includePayroll !== local.includePayroll) {
+        await saveOverviewSettings({ includePayroll });
+    }
 }
 
 function safeDeviceID(deviceID: string): string {
@@ -1285,7 +1402,8 @@ async function clearV2Data(): Promise<void> {
     await run("DELETE FROM budget_item");
     await run("DELETE FROM deposit_record");
     await run("DELETE FROM deposit_bank");
-    await run("DELETE FROM app_setting WHERE key IN ('budget','payroll')");
+    await run("DELETE FROM app_setting WHERE key IN ('budget','payroll','overview')");
+    clearOverviewSettingsCache();
     try {
         fs.unlinkSync(customCategoryPath);
     } catch (error) {
@@ -1386,6 +1504,12 @@ function pairLegacyRecords(ctx: MergeContext) {
     }
     const normalize = (value: any) => String(value || "").toUpperCase();
     const localIds = new Set(local.map((item) => normalize(item.syncID)).filter(Boolean));
+    const remoteIds = new Set(remote.map((item) => normalize(item.syncID)).filter(Boolean));
+    for (const stone of ctx.remoteTombstones.values()) {
+        if (String(stone.type || "").toLowerCase() === "record") {
+            remoteIds.add(normalize(stone.syncID));
+        }
+    }
     const claimed = new Set<string>();
     const occurrence = new Map<string, number>();
     const candidates = new Map<string, string[]>();
@@ -1442,7 +1566,7 @@ function pairLegacyRecords(ctx: MergeContext) {
         }
         while (list.length > 0) {
             const localId = list.shift() as string;
-            if (!claimed.has(localId)) {
+            if (!claimed.has(localId) && !remoteIds.has(localId)) {
                 claimed.add(localId);
                 item.syncID = localId;
                 ctx.report.warnings.push(`record: 快照项 ${id} 与本地 ${localId} 内容相同，按同一条合并`);
@@ -1548,11 +1672,13 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
                 [JSON.stringify(budget), Date.now()]
             );
         }
-        if (ctx.remote.payrollSettings) {
+        await mergeOverviewSettings(ctx, preview);
+        if (ctx.remote.payrollSettings && ctx.remote.payrollSettings.salaryTaxMonthMode !== undefined) {
             const localPayroll = ctx.local.payrollSettings || { salaryTaxMonthMode: "current" };
+            const localMode = localPayroll.salaryTaxMonthMode || "current";
             const basePayroll = ctx.base && ctx.base.payrollSettings;
-            const mode = mergeField(ctx, "setting", "payroll", "salaryTaxMonthMode", "工资归属月", localPayroll.salaryTaxMonthMode, ctx.remote.payrollSettings.salaryTaxMonthMode, basePayroll ? basePayroll.salaryTaxMonthMode : undefined);
-            if (mode !== localPayroll.salaryTaxMonthMode) {
+            const mode = mergeField(ctx, "setting", "payroll", "salaryTaxMonthMode", "工资归属月", localMode, ctx.remote.payrollSettings.salaryTaxMonthMode, basePayroll ? basePayroll.salaryTaxMonthMode : undefined);
+            if (mode !== localMode) {
                 await run(
                     "INSERT INTO app_setting (key, value, updatedAt, originPlatform, syncId) VALUES ('payroll', ?, ?, 'desktop', 0) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt, syncId = syncId + 1",
                     [JSON.stringify({ salaryTaxMonthMode: mode }), Date.now()]
@@ -1579,6 +1705,7 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
             restoreTextFile(categoryFile, categoryBackup);
             restoreTextFile(categoryMetaFile, categoryMetaBackup);
             restoreTextFile(SYNC_TOMBSTONE_FILE, tombstoneBackup);
+            clearOverviewSettingsCache();
         }
         throw error;
     } finally {

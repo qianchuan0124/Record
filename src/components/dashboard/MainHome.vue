@@ -62,6 +62,7 @@ defineExpose({
   height: 100%;
   padding: 16px 24px 24px 16px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .content-container {

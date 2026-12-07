@@ -4,7 +4,7 @@ import { Record } from "@/models/Record";
 import { SingleYearlyData, TotalCategory, SingleCategoryData, YearlyData, TimeLineRecord, CategoryItem } from "@/models/AnalysisData"
 import { CategorySettingNode } from "@/models/CategorySettingNode"
 import { CategoryNodeItem } from '@/models/CategoryNodeItem'
-import { PayrollData, SalaryRecord, AnnualBonus, BudgetItem, PayrollSettings } from '@/models/Payroll'
+import { PayrollData, SalaryRecord, AnnualBonus, BudgetItem, PayrollSettings, OverviewSettings } from '@/models/Payroll'
 import { DepositBank, DepositData, DepositRecord } from '@/models/Deposit'
 import { BudgetSettings } from '@/models/Budget'
 
@@ -531,6 +531,36 @@ export async function savePayrollSettings(settings: PayrollSettings): Promise<Pa
     }
     catch (error: unknown) {
         logError("Saving payroll settings failed:" + error);
+        throw error;
+    }
+}
+
+export async function fetchOverviewSettings(): Promise<OverviewSettings> {
+    try {
+        const response = await window.electron.ipcRenderer.invoke(IpcType.FETCH_OVERVIEW_SETTINGS);
+        const data = JSON.parse(response) as IpcResponse;
+        if (data.type === "error") {
+            throw new Error(data.error);
+        }
+        return data.data as OverviewSettings;
+    }
+    catch (error: unknown) {
+        logError("Fetching overview settings failed:" + error);
+        throw error;
+    }
+}
+
+export async function saveOverviewSettings(settings: OverviewSettings): Promise<OverviewSettings> {
+    try {
+        const response = await window.electron.ipcRenderer.invoke(IpcType.SAVE_OVERVIEW_SETTINGS, JSON.stringify(settings));
+        const data = JSON.parse(response) as IpcResponse;
+        if (data.type === "error") {
+            throw new Error(data.error);
+        }
+        return data.data as OverviewSettings;
+    }
+    catch (error: unknown) {
+        logError("Saving overview settings failed:" + error);
         throw error;
     }
 }

@@ -48,3 +48,7 @@ export type SalaryTaxMonthMode = "current" | "previous";
 export interface PayrollSettings {
     salaryTaxMonthMode: SalaryTaxMonthMode;
 }
+
+export interface OverviewSettings {
+    includePayroll: boolean;
+}

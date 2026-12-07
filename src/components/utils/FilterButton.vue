@@ -8,12 +8,11 @@
   <div
     v-else-if="buttonType === 'category'"
     class="button-style"
-    :class="{ 'is-active': categoryTouched && categoryValue.length > 0 }"
-    @click="clickCategory()">
+    :class="{ 'is-active': categoryTouched && categoryValue.length > 0 }">
     <span class="button-title-select">{{ L10n.category }}</span>
     <el-cascader
-      :style="{ width: width, height: height }"
       ref="categorySelect"
+      :style="{ width: width, height: height }"
       :placeholder="L10n.category"
       @visible-change="onCategoryChanged"
       v-model="categoryValue"
@@ -21,22 +20,36 @@
       :props="categoryProps"
       filterable
       :show-all-levels="false"
-      class="hide-selected-value"
+      class="hide-selected-value filter-cascader-control"
       :clearable="false" />
+    <button
+      class="filter-cascader-hit"
+      type="button"
+      :aria-label="L10n.category"
+      @mousedown.stop
+      @mouseup.stop
+      @click.stop="clickCategory()"></button>
   </div>
   <div
     v-else-if="buttonType === 'type'"
     class="button-style"
-    :class="{ 'is-active': typeTouched && typeValue.length > 0 }"
-    @click="clickType()">
+    :class="{ 'is-active': typeTouched && typeValue.length > 0 }">
     <span class="button-title-select">{{ L10n.type }}</span>
     <el-cascader
-      :style="{ width: width, height: height }"
       ref="typeSelect"
+      :style="{ width: width, height: height }"
       @visible-change="onTypeChanged"
       v-model="typeValue"
       :options="typeOptions"
-      :props="categoryProps" />
+      :props="categoryProps"
+      class="filter-cascader-control" />
+    <button
+      class="filter-cascader-hit"
+      type="button"
+      :aria-label="L10n.type"
+      @mousedown.stop
+      @mouseup.stop
+      @click.stop="clickType()"></button>
   </div>
   <div
     v-else-if="buttonType === 'remark'"
@@ -54,11 +67,13 @@
   <div
     v-else-if="buttonType === 'time'"
     class="button-style button-time"
+    :class="{ 'is-active': timeTouched }"
     @click="clickTime()">
     <span class="button-title">{{ L10n.time }}</span>
     <el-date-picker
       v-model="selectedTime"
       class="time-select"
+      popper-class="filter-time-popper"
       @change="onTimeChanged"
       style="width: 1px; height: 1px; padding: 0px; margin: 0px"
       type="datetimerange"
@@ -84,11 +99,18 @@ import L10n from "@/configs/L10n.json";
 import { getCategories, accountTypes } from "@/configs/CategoryParser";
 import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
 
-interface CategorySelectType {
-  togglePopperVisible: () => void;
+interface DatePickerType {
+  focus: () => void;
+  handleClose: () => void;
 }
 
-const dateSelect = ref<HTMLElement | null>(null);
+const dateSelect = ref<DatePickerType | null>(null);
+
+interface CategorySelectType {
+  // eslint-disable-next-line no-unused-vars
+  togglePopperVisible: (visible?: boolean) => void;
+}
+
 const categorySelect = ref<CategorySelectType | null>(null);
 const typeSelect = ref<CategorySelectType | null>(null);
 
@@ -110,6 +132,7 @@ const remarkValue = ref("");
 // 分类/类别带有占位默认值，这里单独记录用户是否真正选择过，避免按钮误显示为已筛选
 const categoryTouched = ref(false);
 const typeTouched = ref(false);
+const timeTouched = ref(false);
 
 const width = ref("");
 const height = ref("");
@@ -138,6 +161,9 @@ function cleanValues() {
       break;
     case "remark":
       remarkValue.value = "";
+      break;
+    case "time":
+      timeTouched.value = false;
       break;
     default:
       break;
@@ -190,15 +216,15 @@ function clickTime() {
 }
 
 function clickCategory() {
-  if (categorySelect.value) {
-    categorySelect.value.togglePopperVisible();
-  }
+  dateSelect.value?.handleClose();
+  typeSelect.value?.togglePopperVisible(false);
+  categorySelect.value?.togglePopperVisible();
 }
 
 function clickType() {
-  if (typeSelect.value) {
-    typeSelect.value.togglePopperVisible();
-  }
+  dateSelect.value?.handleClose();
+  categorySelect.value?.togglePopperVisible(false);
+  typeSelect.value?.togglePopperVisible();
 }
 
 const emit = defineEmits([
@@ -228,6 +254,7 @@ function onTypeChanged(isOpen: boolean) {
 }
 
 function onTimeChanged() {
+  timeTouched.value = true;
   emit("update:time", selectedTime.value);
 }
 
@@ -280,6 +307,7 @@ onDeactivated(() => {
 }
 
 .button-style {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -296,6 +324,23 @@ onDeactivated(() => {
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease,
     color 0.15s ease;
+}
+
+.filter-cascader-control {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.filter-cascader-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 .button-style-search {
@@ -425,5 +470,21 @@ input[type="number"] {
 :deep(.time-select) {
   flex-grow: 0 !important;
   color: white;
+}
+
+:global(.filter-time-popper) {
+  max-height: calc(100vh - 24px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-height: 720px) {
+  :global(.filter-time-popper) {
+    position: fixed !important;
+    top: 12px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+  }
 }
 </style>

@@ -4,6 +4,16 @@
       <div class="header-left">
         <span class="page-title">{{ L10n.payroll }}</span>
         <span class="page-subtitle">{{ L10n.salary }} · {{ L10n.annual_bonus }}</span>
+        <div class="overview-toggle" :title="L10n.payroll_overview_include">
+          <span class="overview-label">{{ L10n.payroll_overview_include }}</span>
+          <el-switch
+            v-model="includePayrollInOverview"
+            size="small"
+            inline-prompt
+            :active-text="L10n.payroll_overview_active"
+            :inactive-text="L10n.payroll_overview_inactive"
+            @change="handleOverviewSettingChange" />
+        </div>
       </div>
       <div class="header-stats">
         <div class="header-stat">
@@ -213,7 +223,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, defineProps, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, defineProps, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Plus, Setting } from "@element-plus/icons-vue";
 import type { TableInstance } from "element-plus";
@@ -225,8 +235,10 @@ import {
   deleteSalary,
   fetchBudgetExpense,
   fetchBudgetSettings,
+  fetchOverviewSettings,
   fetchPayrollData,
   saveBudgetSettings,
+  saveOverviewSettings,
 } from "@/utils/DataCenter";
 import { formatDateByDot } from "@/utils/DateUtils";
 import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
@@ -385,6 +397,19 @@ const showTaxRate = ref(initialAvailable >= RATE_COLUMN_MIN_AVAILABLE);
 const columnWidths = ref(computeColumnWidths(initialAvailable));
 const tableCard = ref<HTMLElement | null>(null);
 const tableRef = ref<TableInstance | null>(null);
+let layoutFrame: number | null = null;
+let lastLayoutWidth = 0;
+
+function scheduleTableLayout() {
+  if (layoutFrame !== null) {
+    return;
+  }
+  layoutFrame = window.requestAnimationFrame(() => {
+    layoutFrame = null;
+    tableRef.value?.doLayout?.();
+    updateColumnWidths();
+  });
+}
 
 function updateColumnWidths() {
   const card = tableCard.value;
@@ -403,6 +428,29 @@ function updateColumnWidths() {
     showTaxRate.value = nextShowTaxRate;
   }
   applyColumnWidths(available);
+}
+
+const includePayrollInOverview = ref(true);
+
+async function loadOverviewSetting() {
+  try {
+    const settings = await fetchOverviewSettings();
+    includePayrollInOverview.value = settings.includePayroll;
+  } catch (error) {
+    includePayrollInOverview.value = true;
+  }
+}
+
+async function handleOverviewSettingChange(value: boolean | string | number) {
+  const next = value === true;
+  includePayrollInOverview.value = next;
+  try {
+    await saveOverviewSettings({ includePayroll: next });
+    notifyCenter.emit(NotifyType.OVERVIEW_SETTINGS_CHANGED);
+  } catch (error) {
+    includePayrollInOverview.value = !next;
+    ElMessage.error(error instanceof Error ? error.message : L10n.system_error);
+  }
 }
 
 const salaryVisible = ref(false);
@@ -738,6 +786,7 @@ function handleRecordChanged() {
 
 function handleImportChanged() {
   void loadBudgetSettings();
+  void loadOverviewSetting();
   reloadAll();
 }
 
@@ -759,6 +808,7 @@ let cardObserver: ResizeObserver | null = null;
 
 onMounted(() => {
   void loadBudgetSettings();
+  void loadOverviewSetting();
   reloadAll();
   registerNotify();
   updateColumnWidths();
@@ -775,23 +825,28 @@ onUnmounted(() => {
     cardObserver.disconnect();
     cardObserver = null;
   }
+  if (layoutFrame !== null) {
+    window.cancelAnimationFrame(layoutFrame);
+    layoutFrame = null;
+  }
   window.removeEventListener("resize", updateColumnWidths);
 });
 
-// 切到薪酬页时立刻按真实宽度收口，并让 el-table 当场重算布局：
-// 不再依赖 main.ts 里带 200ms 防抖的 ResizeObserver，否则页签显示后
-// 列宽/行高会在 200ms 后再跳一次。
+// 切到薪酬页时先收口列宽；el-table 的重排放到下一帧，避免阻塞页签切换的首帧。
+// 同一宽度下重复切页不再重复 doLayout，只有窗口宽度变化后才重新测量。
 watch(
   () => props.active,
   (active) => {
     if (!active) {
+      lastLayoutWidth = 0;
       return;
     }
     updateColumnWidths();
-    nextTick(() => {
-      tableRef.value?.doLayout?.();
-      updateColumnWidths();
-    });
+    const width = tableCard.value ? tableCard.value.clientWidth : 0;
+    if (width !== lastLayoutWidth) {
+      lastLayoutWidth = width;
+      scheduleTableLayout();
+    }
   },
   { flush: "post" }
 );
@@ -820,8 +875,8 @@ watch(
 
 .header-left {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
 }
 
 .page-title {
@@ -835,10 +890,24 @@ watch(
   color: #9aa0ad;
 }
 
+.overview-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+}
+
+.overview-label {
+  font-size: 12px;
+  color: #5a6274;
+  white-space: nowrap;
+}
+
 .header-stats {
   display: flex;
   align-items: center;
   gap: 28px;
+  margin-left: auto;
 }
 
 .header-stat {

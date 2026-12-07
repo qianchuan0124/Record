@@ -231,6 +231,7 @@ function fieldLabel(field: string): string {
     socialInsurance: L10n.sync_v2_insurance,
     tax: L10n.sync_v2_tax,
     taxRate: L10n.sync_v2_tax_rate,
+    taxManual: L10n.sync_v2_tax_manual,
     bonus: L10n.sync_v2_bonus,
     cycleEnabled: L10n.sync_v2_cycle,
     startDay: L10n.sync_v2_start_day,
@@ -284,7 +285,7 @@ function displayValue(field: string, value: string | number | boolean): string {
   if (field === "typeRaw") {
     return value === "income" ? "收入" : "支出";
   }
-  if (field === "countInBudget" || field === "isArchived" || field === "isSystem" || field === "cycleEnabled") {
+  if (field === "countInBudget" || field === "isArchived" || field === "isSystem" || field === "cycleEnabled" || field === "taxManual") {
     return value ? "是" : "否";
   }
   if (field === "incomeMode") {

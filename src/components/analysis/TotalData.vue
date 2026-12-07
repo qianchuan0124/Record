@@ -206,6 +206,7 @@ function registerNotify() {
   notifyCenter.on(NotifyType.CREATE_RECORD_SUCCESS, loadData);
   notifyCenter.on(NotifyType.DELETE_RECORD_SUCCESS, loadData);
   notifyCenter.on(NotifyType.UPDATE_RECORD_SUCCESS, loadData);
+  notifyCenter.on(NotifyType.OVERVIEW_SETTINGS_CHANGED, loadData);
 }
 
 function disableNotify() {
@@ -213,6 +214,7 @@ function disableNotify() {
   notifyCenter.off(NotifyType.CREATE_RECORD_SUCCESS, loadData);
   notifyCenter.off(NotifyType.DELETE_RECORD_SUCCESS, loadData);
   notifyCenter.off(NotifyType.UPDATE_RECORD_SUCCESS, loadData);
+  notifyCenter.off(NotifyType.OVERVIEW_SETTINGS_CHANGED, loadData);
 }
 
 onDeactivated(() => {

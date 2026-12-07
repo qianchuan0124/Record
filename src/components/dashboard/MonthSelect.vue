@@ -220,6 +220,7 @@ async function reloadMonthsTotalAmount() {
 
 function registerNotify() {
   notifyCenter.on(NotifyType.IMPORT_DATA_SUCCESS, reloadMonthsTotalAmount);
+  notifyCenter.on(NotifyType.OVERVIEW_SETTINGS_CHANGED, reloadMonthsTotalAmount);
 
   notifyCenter.on(NotifyType.CREATE_RECORD_SUCCESS, (record: Record) => {
     onRecordChanged(record);
@@ -234,6 +235,7 @@ function registerNotify() {
 
 function disableNotify() {
   notifyCenter.off(NotifyType.IMPORT_DATA_SUCCESS, reloadMonthsTotalAmount);
+  notifyCenter.off(NotifyType.OVERVIEW_SETTINGS_CHANGED, reloadMonthsTotalAmount);
   notifyCenter.off(NotifyType.CREATE_RECORD_SUCCESS, onRecordChanged);
   notifyCenter.off(NotifyType.UPDATE_RECORD_SUCCESS, onRecordChanged);
   notifyCenter.off(NotifyType.DELETE_RECORD_SUCCESS, onRecordChanged);

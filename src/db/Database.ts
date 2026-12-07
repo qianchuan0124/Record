@@ -3,7 +3,7 @@ import path from "path";
 import { ipcMain } from "electron";
 import { app } from 'electron';
 import { Record } from "@/models/Record";
-import { PayrollData, SalaryRecord, AnnualBonus, BudgetItem, PayrollSettings } from "@/models/Payroll";
+import { PayrollData, SalaryRecord, AnnualBonus, BudgetItem, PayrollSettings, OverviewSettings } from "@/models/Payroll";
 import { DepositBank, DepositData, DepositRecord } from "@/models/Deposit";
 import { BudgetSettings } from "@/models/Budget";
 import { presetByIcon, presetByName } from "@/configs/BankPresets";
@@ -187,6 +187,7 @@ export function closeDatabase(): Promise<void> {
 export async function reopenDatabase(): Promise<void> {
     await closeDatabase();
     await openDatabase();
+    clearOverviewSettingsCache();
 }
 
 function execSql(sql: string): Promise<void> {
@@ -845,6 +846,25 @@ export function databaseListen() {
         }
     })
 
+    ipcMain.handle(IpcType.FETCH_OVERVIEW_SETTINGS, async () => {
+        try {
+            return handleResult(await fetchOverviewSettings());
+        } catch (error: unknown) {
+            logError("Fetching overview settings failed:" + error);
+            return handleError(error);
+        }
+    })
+
+    ipcMain.handle(IpcType.SAVE_OVERVIEW_SETTINGS, async (event, settings) => {
+        try {
+            const parsed = typeof settings === "string" ? JSON.parse(settings) : settings;
+            return handleResult(await saveOverviewSettings(parsed));
+        } catch (error: unknown) {
+            logError("Saving overview settings failed:" + error);
+            return handleError(error);
+        }
+    })
+
     ipcMain.handle(IpcType.CREATE_SALARY, async (event, salary) => {
         try {
             const parsed = JSON.parse(salary) as SalaryRecord;
@@ -1073,7 +1093,8 @@ async function fetchTotalAmountByFilter(filter: string) {
     // 工资/年终奖的实际到手计入总览收入；按类别或关键字筛选时不做叠加。
     const includePayroll = (!types || types.length === 0 || types.includes("收入"))
         && (!categorys || categorys.length === 0)
-        && !keyword;
+        && !keyword
+        && await includePayrollInOverview();
     if (includePayroll) {
         const payrollIncome = await fetchPayrollIncomeInRange(
             startTime ? new Date(startTime).getTime() : undefined,
@@ -1222,7 +1243,9 @@ async function fetchTotalAmount(): Promise<{ income: number; outcome: number }> 
             }
         });
     });
-    total.income += await fetchPayrollIncomeInRange();
+    if (await includePayrollInOverview()) {
+        total.income += await fetchPayrollIncomeInRange();
+    }
     return total;
 }
 
@@ -1387,7 +1410,7 @@ async function yearlyData(years: number[], recordType: "支出" | "收入" = "�
         });
 
         const result = await Promise.all(queries) as { year: number; items: { category: string; total: number }[] }[];
-        if (recordType === "收入") {
+        if (recordType === "收入" && await includePayrollInOverview()) {
             await Promise.all(result.map(async (item) => {
                 const total = await payrollIncomeTotal(Number(item.year));
                 if (total > 0) {
@@ -1467,7 +1490,7 @@ async function getYearlyTotalInfo(year: number, recordType: "支出" | "收入" 
         GROUP BY category
     `;
     const rows = await dbAll(sql, [start, end, recordType]) as { category: string; total: number }[];
-    if (recordType === "收入") {
+    if (recordType === "收入" && await includePayrollInOverview()) {
         const payrollTotal = await payrollIncomeTotal(year);
         if (payrollTotal > 0) {
             rows.push({ category: PAYROLL_CATEGORY, total: payrollTotal });
@@ -1774,7 +1797,7 @@ async function readCustomCategory(): Promise<string> {
 
 async function fetchDepositData(): Promise<DepositData> {
     const banks = await dbAll(
-        "SELECT * FROM deposit_bank WHERE isDeleted = 0 ORDER BY id ASC",
+        "SELECT * FROM deposit_bank WHERE isDeleted = 0 AND TRIM(name) <> '' ORDER BY id ASC",
         []
     ) as DepositBank[];
     const deposits = await dbAll(
@@ -2595,6 +2618,77 @@ export async function savePayrollSettings(settings: PayrollSettings): Promise<Pa
         );
     });
     return normalized;
+}
+
+const DEFAULT_OVERVIEW_SETTINGS: OverviewSettings = {
+    includePayroll: true,
+};
+
+let overviewSettingsCache: OverviewSettings | null = null;
+
+function normalizeOverviewSettings(input: any): OverviewSettings {
+    return {
+        includePayroll: !(input && input.includePayroll === false),
+    };
+}
+
+export async function fetchOverviewSettings(): Promise<OverviewSettings> {
+    if (overviewSettingsCache) {
+        return { ...overviewSettingsCache };
+    }
+    const row = await dbGet(
+        "SELECT value FROM app_setting WHERE key = ?",
+        ["overview"]
+    ) as { value: string } | undefined;
+    if (!row || !row.value) {
+        overviewSettingsCache = { ...DEFAULT_OVERVIEW_SETTINGS };
+        return { ...overviewSettingsCache };
+    }
+    try {
+        overviewSettingsCache = normalizeOverviewSettings(JSON.parse(row.value));
+    } catch (error) {
+        overviewSettingsCache = { ...DEFAULT_OVERVIEW_SETTINGS };
+    }
+    return { ...overviewSettingsCache };
+}
+
+export async function saveOverviewSettings(settings: OverviewSettings): Promise<OverviewSettings> {
+    const normalized = normalizeOverviewSettings(settings);
+    let existing: any = {};
+    const row = await dbGet(
+        "SELECT value FROM app_setting WHERE key = ?",
+        ["overview"]
+    ) as { value: string } | undefined;
+    if (row && row.value) {
+        try {
+            existing = JSON.parse(row.value);
+        } catch (error) {
+            existing = {};
+        }
+    }
+    const value = { ...existing, ...normalized };
+    await new Promise<void>((resolve, reject) => {
+        db.run(
+            `INSERT INTO app_setting (key, value, syncId) VALUES ('overview', ?, 0)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, syncId = syncId + 1`,
+            [JSON.stringify(value)],
+            (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve())
+        );
+    });
+    overviewSettingsCache = normalized;
+    return { ...normalized };
+}
+
+export function clearOverviewSettingsCache(): void {
+    overviewSettingsCache = null;
+}
+
+async function includePayrollInOverview(): Promise<boolean> {
+    try {
+        return (await fetchOverviewSettings()).includePayroll;
+    } catch (error) {
+        return true;
+    }
 }
 
 export async function importPayroll(payload: { salaries?: SalaryRecord[]; bonuses?: AnnualBonus[]; budgets?: BudgetItem[] }) {

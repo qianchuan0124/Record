@@ -186,6 +186,7 @@ function registerNotify() {
   });
 
   notifyCenter.on(NotifyType.IMPORT_DATA_SUCCESS, updateTotalAmount);
+  notifyCenter.on(NotifyType.OVERVIEW_SETTINGS_CHANGED, updateTotalAmount);
 }
 
 function disableNotify() {
@@ -193,6 +194,7 @@ function disableNotify() {
   notifyCenter.off(NotifyType.UPDATE_RECORD_SUCCESS, onRecordChanged);
   notifyCenter.off(NotifyType.DELETE_RECORD_SUCCESS, onRecordChanged);
   notifyCenter.off(NotifyType.IMPORT_DATA_SUCCESS, updateTotalAmount);
+  notifyCenter.off(NotifyType.OVERVIEW_SETTINGS_CHANGED, updateTotalAmount);
 }
 
 onMounted(async () => {

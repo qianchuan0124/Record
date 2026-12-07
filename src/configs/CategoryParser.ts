@@ -1,6 +1,7 @@
 import CategoryData from './Category.json'
 import TypeData from './Type.json'
 import CategoryIcon from './CategoryIcon.json'
+import { categoryColor, categoryIconChar } from './CategoryPalette'
 import { notifyCenter, NotifyType } from '../utils/NotifyCenter';
 import { fetchCustomCategory } from "@/utils/DataCenter";
 import { CategoryNodeItem } from "@/models/CategoryNodeItem"
@@ -141,23 +142,38 @@ export function findTypeValueByLabel(label: string): string {
 }
 
 export function findCategoryIconByValue(subCategory: string): string {
-    const categoryItem = findCategoryByChildValue(subCategory)
-    if (categoryItem.length >= 2) {
-        const categoryValue = findCategoryByChildValue(subCategory)[0].value;
-        const subCategoryValue = findCategoryByChildValue(subCategory)[1].value;
-        const icons = CategoryIcon.default;
-        for (const icon of icons) {
-            if (icon.value === categoryValue) {
-                if (icon.children) {
-                    for (const child of icon.children) {
-                        if (child.value === subCategoryValue) {
-                            return child.icon;
-                        }
-                    }
-                }
-                return icon.icon;
-            }
+    const categoryItem = findCategoryByChildValue(subCategory);
+    if (categoryItem.length < 2) {
+        return "other_icon.svg";
+    }
+    const parent = categoryItem[0];
+    const child = categoryItem[1];
+    const defaultParent = defaultCategory.find((item) => item.label === parent.label || item.value === parent.value);
+    const iconParent = CategoryIcon.default.find((item) => item.value === (defaultParent ? defaultParent.value : parent.value));
+    if (!iconParent) {
+        return "other_icon.svg";
+    }
+    if (iconParent.children) {
+        const iconChild = iconParent.children.find((item) => item.value === child.value);
+        if (iconChild) {
+            return iconChild.icon;
         }
     }
-    return "other_icon.svg";
+    return iconParent.icon || "other_icon.svg";
+}
+
+export function findCategoryColorByValue(subCategory: string): string {
+    const categoryItem = findCategoryByChildValue(subCategory);
+    if (categoryItem.length >= 2) {
+        return categoryColor(categoryItem[0].label || categoryItem[0].value);
+    }
+    return categoryColor("");
+}
+
+export function findCategoryIconCharByValue(subCategory: string): string {
+    const categoryItem = findCategoryByChildValue(subCategory);
+    if (categoryItem.length >= 2) {
+        return categoryIconChar(categoryItem[0].label || categoryItem[0].value);
+    }
+    return categoryIconChar("");
 }

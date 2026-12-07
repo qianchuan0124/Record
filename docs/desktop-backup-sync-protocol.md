@@ -218,14 +218,16 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 | `categories[]` | 重建 `category-custom.json` 分类树，写入 `category.custom` 对象格式 |
 | `customBanks[]` | `deposit_bank`，恢复非内置银行；`colorHex/order` 现在写入对应列 |
 | `deposits[]` | `deposit_record`，按 `bankName` 关联内置/自定义银行 |
-| `salaries[]` | `salary_record`，净收入按 `max(0, 基本工资 + 加班费 + 一次性奖金 - 五险一金 - 税)` 计算 |
+| `salaries[]` | `salary_record`，净收入按 `max(0, 基本工资 + 加班费 + 一次性奖金 - 五险一金 - 税)` 计算；`taxManual` 可选，缺省 `false` |
 | `bonuses[]` | `annual_bonus` |
 | `budgets[]` | `budget_item` |
 | `budgetSettings` | `app_setting` 中 `key = 'budget'` |
-| `payrollSettings` | `app_setting` 中 `key = 'payroll'`（算税月份） |
+| `payrollSettings` | `app_setting` 中 `key = 'payroll'`（算税月份），以及 `overview` 中的 `includePayroll`（是否计入总览） |
 
 - `budgetSettings` 缺失时保留本机当前账期配置，不重置为默认值。
 - `payrollSettings.salaryTaxMonthMode` 缺失时保留本机当前算税月份配置。
+- `payrollSettings.includePayroll` 缺失时保留本机当前总览开关；存在时参与 v2 合并，桌面端接收后写入 `overview` 设置。
+- `salaryTaxMonthMode` 和 `includePayroll` 读取时可单独出现；但桌面端作为导出端，只要输出 `payrollSettings`，就必须包含 `salaryTaxMonthMode`（没有 `payroll` 行时写默认 `current`），以兼容旧版 iOS 的必填 DTO；不能只输出 `includePayroll`。
 - `deposit_bank` 不整体删除；先按 `customBanks[]` 恢复非内置银行，再重建存款记录；存款中缺失的移动端银行名称会补建为自定义银行。
 - 移动端 `customBanks[].colorHex/order` 映射到 `deposit_bank.colorHex` / `sortOrder`。
 - 移动端日期为 ISO 8601；桌面端统一取本地当天 00:00 存储，避免时区导致跨日。
@@ -285,6 +287,9 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 - `schemaVersion: 2`、`platform`、`originPlatform`：桌面端读取并按 `ios`/`desktop` 展示来源。
 - 实体级 `deletedAt` 和顶层 `tombstones`：桌面端对账单、分类、银行、存款、工资、年终奖、预算都会先按 `deletedAt` 过滤，不会把远端已删除实体重新插入。
 - `syncID` 大写 UUID：桌面端统一大写后按 `syncID` 对齐。
+- `salaries[].taxManual`：可选手动个税标记；缺失时保留本机值，新增记录缺省 `false`。手动个税为 `true` 时优先保留，避免跨端重算丢失。
+- 分类 `parentName` / `isArchived`：桌面接收移动端快照时采用移动端值；`icon` / `colorHex` / `order` 仍按字段级 Base 三方合并。
+- 空银行名：不新增空名银行，也不允许空名覆盖本机已有银行名称。
 - 移动端 v2.1 的 `sceneProfiles` / `sceneSamples` 顶层字段：桌面端不作为 v2 主数据合并，继续通过 `record-scene-profiles.json`、`record-scene-profile-samples.json` 固定文件镜像；桌面端没有场景业务 UI。
 - v1 移动端 JSON 仍按整库导入处理，不会被当作 v2 字段级合并快照。
 
@@ -370,7 +375,10 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
   "bonuses": [],
   "budgets": [],
   "budgetSettings": {},
-  "payrollSettings": {},
+  "payrollSettings": {
+    "salaryTaxMonthMode": "current",
+    "includePayroll": true
+  },
   "tombstones": []
 }
 ```
