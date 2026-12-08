@@ -108,6 +108,66 @@
       </div>
     </template>
   </el-dialog>
+
+  <el-dialog
+    v-model="salaryReviewVisible"
+    :title="L10n.sync_salary_duplicate_title"
+    width="720px"
+    align-center
+    class="sync-salary-review"
+    :close-on-click-modal="false">
+    <div class="salary-review-copy">
+      <p>{{ salaryReviewMessage }}</p>
+      <div class="salary-review-toolbar">
+        <span class="salary-review-count">
+          {{ L10n.sync_v2_pending_count }} {{ salaryReview?.groups.length || 0 }} 组 · {{ salaryReview?.duplicateCount || 0 }} 条
+        </span>
+        <div class="salary-review-bulk">
+          <el-button size="small" @click="setAllSalaryReviewActions('keep')">
+            {{ L10n.sync_salary_keep_all }}
+          </el-button>
+          <el-button size="small" @click="setAllSalaryReviewActions('merge')">
+            {{ L10n.sync_salary_merge_all }}
+          </el-button>
+        </div>
+      </div>
+      <div class="salary-review-legend">
+        <span><strong>{{ L10n.sync_salary_keep }}</strong>{{ L10n.sync_salary_keep_desc }}</span>
+        <span><strong>{{ L10n.sync_salary_merge }}</strong>{{ L10n.sync_salary_merge_desc }}</span>
+      </div>
+      <p class="salary-review-hint">{{ L10n.sync_salary_review_hint }}</p>
+      <div class="salary-review-list">
+        <div v-for="group in salaryReview?.groups || []" :key="group.key" class="salary-review-item">
+          <span class="salary-review-entity">{{ entityLabel(group.entity) }}</span>
+          <div class="salary-review-item-copy">
+            <span class="salary-review-name">{{ group.title }}</span>
+            <span class="salary-review-meta">{{ group.subtitle }} · {{ group.count }} 条</span>
+          </div>
+          <div class="salary-review-actions">
+            <button
+              v-for="action in salaryReviewActionsList"
+              :key="action"
+              type="button"
+              :class="['salary-action', action, { selected: salaryReviewActions[group.key] === action }]"
+              @click="setSalaryReviewAction(group, action)">
+              {{ salaryActionLabel(action) }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <template #footer>
+      <div class="salary-review-footer">
+        <span class="salary-review-footer-tip">{{ L10n.sync_salary_apply_tip }}</span>
+        <div class="salary-review-footer-actions">
+          <el-button @click="salaryReviewVisible = false">{{ L10n.cancel }}</el-button>
+          <el-button type="primary" :loading="salaryResolving" @click="applySalaryReview">
+            {{ L10n.sync_salary_apply }}
+          </el-button>
+        </div>
+      </div>
+    </template>
+  </el-dialog>
 </template>
 
 <script lang="ts" setup>
@@ -117,10 +177,15 @@ import L10n from "@/configs/L10n.json";
 import { IpcType } from "@/models/IpcResponse";
 import {
   fetchCloudSyncStatus,
+  fetchSalaryReview,
   fetchV2Snapshots,
   mergeV2Snapshot,
   previewV2Snapshot,
   overwriteV2Snapshot,
+  resolveSalaryReview,
+  DuplicateAction,
+  SalaryDuplicateGroup,
+  SalaryDuplicateReview,
   SyncConflict,
   SyncMergeReport,
   V2SnapshotItem,
@@ -136,6 +201,15 @@ const choices = ref<{ [key: string]: boolean }>({});
 const merging = ref(false);
 const overwriting = ref(false);
 const resolving = ref(false);
+const salaryReviewVisible = ref(false);
+const salaryReview = ref<SalaryDuplicateReview | null>(null);
+const salaryReviewActions = ref<Record<string, DuplicateAction>>({});
+const salaryReviewActionsList: DuplicateAction[] = ["keep", "merge"];
+const salaryResolving = ref(false);
+const salaryReviewMessage = computed(() =>
+  L10n.sync_salary_duplicate_message.replace("%d", String(salaryReview.value?.groups.length || 0))
+);
+const salaryReviewIDsKey = "record.sync.salaryReviewIDs";
 const promptBehindConflict = ref(false);
 let promptCloseTimer: number | null = null;
 let unsubscribeCloudSync: (() => void) | null = null;
@@ -406,7 +480,7 @@ function writeProcessed(values: string[]) {
 }
 
 async function checkRemote(manual = false, targetSnapshot = "") {
-  if (checking || visible.value || conflictsVisible.value) {
+  if (checking || visible.value || conflictsVisible.value || salaryReviewVisible.value) {
     return;
   }
   checking = true;
@@ -439,7 +513,7 @@ async function checkRemote(manual = false, targetSnapshot = "") {
       showNext();
       return;
     }
-    const states = remote.filter((item) => item.snapshot.indexOf("record-state-") === 0);
+    const states = remote.filter((item) => item.snapshot.replace(/^\./, "").indexOf("record-state-") === 0);
     if (status.autoSync && !manual && states.length > 0) {
       await autoMergeLatest(states[0]);
       return;
@@ -548,6 +622,7 @@ async function autoMergeLatest(candidate: V2SnapshotItem) {
     const processed = readProcessed();
     processed.push(key);
     writeProcessed(processed);
+    await showSalaryReview(result.salary_review);
     ElMessage.success(L10n.sync_v2_merge_done);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : L10n.sync_v2_failed);
@@ -581,6 +656,7 @@ async function merge() {
     }
     markDismissed(latest.value);
     showNext();
+    await showSalaryReview(result.salary_review);
     ElMessage.success(L10n.sync_v2_merge_done);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : L10n.sync_v2_failed);
@@ -603,6 +679,7 @@ async function applyConflicts() {
     // 等冲突页 close watcher 处理完，再切下一条，避免把下一条误标记为 dismissed。
     await nextTick();
     showNext();
+    await showSalaryReview(result.salary_review);
     ElMessage.success(L10n.sync_v2_merge_done);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : L10n.sync_v2_failed);
@@ -626,14 +703,134 @@ async function overwrite() {
   }
   overwriting.value = true;
   try {
-    await overwriteV2Snapshot(latest.value.snapshot);
+    const result = await overwriteV2Snapshot(latest.value.snapshot);
     markDismissed(latest.value);
     showNext();
+    resetSalaryReviewCounts();
+    await showSalaryReview(result.salary_review);
     ElMessage.success(L10n.sync_v2_overwrite_done);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : L10n.sync_v2_failed);
   } finally {
     overwriting.value = false;
+  }
+}
+
+function readSalaryReviewIDs(): Set<string> {
+  try {
+    const value = JSON.parse(localStorage.getItem(salaryReviewIDsKey) || "[]");
+    return new Set(Array.isArray(value) ? value.map(String) : []);
+  } catch (error) {
+    return new Set();
+  }
+}
+
+function filterReviewedGroups(review: SalaryDuplicateReview): SalaryDuplicateReview {
+  const reviewed = readSalaryReviewIDs();
+  const groups = review.groups.filter((group) => {
+    if (group.syncUuids.length !== group.count) {
+      return true;
+    }
+    return !group.syncUuids.every((id) => reviewed.has(id));
+  });
+  return {
+    groups,
+    duplicateCount: groups.reduce((total, group) => total + Math.max(0, group.count - 1), 0),
+  };
+}
+
+function resetSalaryReviewCounts() {
+  try {
+    localStorage.removeItem(salaryReviewIDsKey);
+  } catch (error) {
+    // ignore storage errors
+  }
+}
+
+function rememberReviewedGroups(reviewedIDs: string[]) {
+  const reviewed = readSalaryReviewIDs();
+  for (const id of reviewedIDs) {
+    reviewed.add(String(id).toUpperCase());
+  }
+  try {
+    localStorage.setItem(salaryReviewIDsKey, JSON.stringify(Array.from(reviewed)));
+  } catch (error) {
+    // ignore storage errors
+  }
+}
+
+function resetAndCheckSalaryReview() {
+  resetSalaryReviewCounts();
+  void checkSalaryReview();
+}
+
+async function checkSalaryReview() {
+  try {
+    const review = await fetchSalaryReview();
+    await showSalaryReview(review);
+  } catch (error) {
+    // 薪资核对是同步后的附加流程，失败不阻塞同步结果。
+  }
+}
+
+function salaryActionLabel(action: DuplicateAction): string {
+  return action === "keep" ? L10n.sync_salary_keep : L10n.sync_salary_merge;
+}
+
+function setSalaryReviewAction(group: SalaryDuplicateGroup, action: DuplicateAction) {
+  salaryReviewActions.value = {
+    ...salaryReviewActions.value,
+    [group.key]: action,
+  };
+}
+
+function setAllSalaryReviewActions(action: DuplicateAction) {
+  const next: Record<string, DuplicateAction> = {};
+  for (const group of salaryReview.value?.groups || []) {
+    next[group.key] = action;
+  }
+  salaryReviewActions.value = next;
+}
+
+async function showSalaryReview(review: SalaryDuplicateReview | null | undefined) {
+  if (!review) {
+    return;
+  }
+  const visibleReview = filterReviewedGroups(review);
+  if (visibleReview.groups.length === 0) {
+    return;
+  }
+  salaryReview.value = visibleReview;
+  const nextActions: Record<string, DuplicateAction> = {};
+  for (const group of visibleReview.groups) {
+    nextActions[group.key] = "keep";
+  }
+  salaryReviewActions.value = nextActions;
+  await nextTick();
+  salaryReviewVisible.value = true;
+}
+
+async function applySalaryReview() {
+  if (!salaryReview.value || salaryResolving.value) {
+    return;
+  }
+  salaryResolving.value = true;
+  const review = salaryReview.value;
+  try {
+    const actions: Record<string, DuplicateAction> = {};
+    for (const group of review.groups) {
+      actions[group.key] = salaryReviewActions.value[group.key] || "keep";
+    }
+    const result = await resolveSalaryReview(review.groups as SalaryDuplicateGroup[], actions);
+    rememberReviewedGroups(result.reviewedIDs);
+    salaryReviewVisible.value = false;
+    salaryReview.value = null;
+    salaryReviewActions.value = {};
+    ElMessage.success(L10n.sync_salary_review_done);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : L10n.sync_v2_failed);
+  } finally {
+    salaryResolving.value = false;
   }
 }
 
@@ -681,10 +878,13 @@ async function restoreSelectedSnapshot(event: Event) {
 }
 
 onMounted(() => {
+  void checkSalaryReview();
   scheduleCheck();
   window.addEventListener("focus", scheduleCheck);
   window.addEventListener("record-sync-settings-changed", scheduleCheck);
   window.addEventListener("record-sync-restore-v2", restoreSelectedSnapshot);
+  window.addEventListener("record-sync-salary-review", checkSalaryReview);
+  window.addEventListener("record-sync-salary-review-reset", resetAndCheckSalaryReview);
   // 主进程只在自动同步开启时发送 v2-check，关闭后不会再触发远端扫描。
   unsubscribeCloudSync = (window.electron.ipcRenderer.on as any)(
     IpcType.CLOUD_SYNC_EVENT,
@@ -705,6 +905,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("focus", scheduleCheck);
   window.removeEventListener("record-sync-settings-changed", scheduleCheck);
   window.removeEventListener("record-sync-restore-v2", restoreSelectedSnapshot);
+  window.removeEventListener("record-sync-salary-review", checkSalaryReview);
+  window.removeEventListener("record-sync-salary-review-reset", resetAndCheckSalaryReview);
   if (unsubscribeCloudSync) {
     unsubscribeCloudSync();
     unsubscribeCloudSync = null;
@@ -1034,4 +1236,175 @@ onBeforeUnmount(() => {
   :global(body.sync-v2-conflict-lock) {
     overflow: hidden !important;
   }
+.salary-review-copy p {
+  margin: 0 0 8px;
+}
+
+.salary-review-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.salary-review-count {
+  color: #8a8f99;
+  font-size: 12px;
+}
+
+.salary-review-bulk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.salary-review-bulk :deep(.el-button) {
+  min-width: 0;
+  margin-left: 0;
+}
+
+.salary-review-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  background: #f7f8fb;
+  color: #7b8290;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.salary-review-legend strong {
+  margin-right: 2px;
+  color: #4e5666;
+  font-weight: 600;
+}
+
+.salary-review-hint {
+  margin: 0 0 6px !important;
+  color: #9aa0ad;
+  font-size: 12px;
+}
+
+.salary-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 340px;
+  overflow-y: auto;
+  margin-top: 10px;
+  padding-right: 2px;
+}
+
+.salary-review-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #eef0f3;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+
+.salary-review-entity {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #edf3ff;
+  color: #2e6bd6;
+  font-size: 11px;
+}
+
+.salary-review-item-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.salary-review-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #323844;
+  font-size: 13px;
+}
+
+.salary-review-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #8a8f99;
+  font-size: 11px;
+}
+
+.salary-review-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.salary-action {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #dfe3ea;
+  border-radius: 6px;
+  background: #fff;
+  color: #6e7686;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.salary-action:hover {
+  border-color: #b9c6e8;
+  color: #2e6bd6;
+}
+
+.salary-action.keep.selected {
+  border-color: #9db4e8;
+  background: #edf3ff;
+  color: #2e6bd6;
+}
+
+.salary-action.merge.selected {
+  border-color: #f0c77a;
+  background: #fff7e6;
+  color: #b26a00;
+}
+
+.salary-review-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.salary-review-footer-tip {
+  flex: 1;
+  min-width: 0;
+  color: #9aa0ad;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.salary-review-footer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.salary-review-footer-actions :deep(.el-button) {
+  min-width: 76px;
+  margin-left: 0;
+}
+
 </style>

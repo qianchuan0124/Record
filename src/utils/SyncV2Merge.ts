@@ -10,7 +10,7 @@ import {
     writePersistedTombstones,
     SYNC_TOMBSTONE_FILE,
 } from "./SyncV2";
-import { stableBankId, stableUuid, stableRecordId } from "./StableUUID";
+import { stableBankId, stableUuid } from "./StableUUID";
 import { presetByIcon, presetByName } from "@/configs/BankPresets";
 import { logInfo } from "./Log";
 
@@ -744,8 +744,13 @@ function resolveLocalDepositBankName(bankName: any, bankKey: any): string {
     return "";
 }
 
-async function bankTargetForName(name: string): Promise<{ bankId: number; bankKey: string }> {
+async function bankTargetForName(name: string, bankSyncID?: string): Promise<{ bankId: number; bankKey: string }> {
     const text = String(name || "").trim();
+    const syncID = String(bankSyncID || "").trim().toUpperCase();
+    if (syncID) {
+        const bankId = await bankNameByIdOrCreate(text, syncID);
+        return { bankId, bankKey: bankId ? `c:${bankId}` : `n:${text}` };
+    }
     const preset = presetByName(text);
     if (preset) {
         return { bankId: 0, bankKey: `b:${preset.icon}` };
@@ -758,14 +763,33 @@ async function bankTargetForName(name: string): Promise<{ bankId: number; bankKe
 }
 
 async function bankNameByIdOrCreate(name: string, syncID?: string): Promise<number> {
+    const id = String(syncID || "").trim().toUpperCase();
+    if (id) {
+        const exact = await queryAll("SELECT id, isDeleted FROM deposit_bank WHERE syncUuid = ? LIMIT 1", [id]);
+        if (exact.length > 0) {
+            if (Number(exact[0].isDeleted) === 1) {
+                await run(
+                    "UPDATE deposit_bank SET name = ?, isDeleted = 0, deletedAt = NULL, updatedAt = ?, syncId = syncId + 1 WHERE id = ?",
+                    [name, Date.now(), exact[0].id]
+                );
+            }
+            return Number(exact[0].id);
+        }
+        await run(
+            "INSERT INTO deposit_bank (syncUuid, updatedAt, deletedAt, originPlatform, name, icon, colorHex, sortOrder, isDeleted) VALUES (?, ?, NULL, 'desktop', ?, '', '', 999, 0)",
+            [id, Date.now(), name]
+        );
+        const created = await queryAll("SELECT id FROM deposit_bank WHERE syncUuid = ? LIMIT 1", [id]);
+        return created.length > 0 ? Number(created[0].id) : 0;
+    }
     const existing = await queryAll("SELECT id FROM deposit_bank WHERE name = ? AND isDeleted = 0 LIMIT 1", [name]);
     if (existing.length > 0) {
         return Number(existing[0].id);
     }
-    const id = syncID || stableBankId(name);
+    const stableID = stableBankId(name);
     const deleted = await queryAll(
         "SELECT id FROM deposit_bank WHERE syncUuid = ? OR name = ? ORDER BY isDeleted ASC, id ASC LIMIT 1",
-        [id, name]
+        [stableID, name]
     );
     if (deleted.length > 0) {
         await run(
@@ -776,10 +800,14 @@ async function bankNameByIdOrCreate(name: string, syncID?: string): Promise<numb
     }
     await run(
         "INSERT INTO deposit_bank (syncUuid, updatedAt, deletedAt, originPlatform, name, icon, colorHex, sortOrder, isDeleted) VALUES (?, ?, NULL, 'desktop', ?, '', '', 999, 0)",
-        [id, Date.now(), name]
+        [stableID, Date.now(), name]
     );
-    const created = await queryAll("SELECT id FROM deposit_bank WHERE syncUuid = ? LIMIT 1", [id]);
+    const created = await queryAll("SELECT id FROM deposit_bank WHERE syncUuid = ? LIMIT 1", [stableID]);
     return created.length > 0 ? Number(created[0].id) : 0;
+}
+
+async function bankTargetForDeposit(name: string, bankSyncID?: string): Promise<{ bankId: number; bankKey: string }> {
+    return bankTargetForName(name, bankSyncID);
 }
 
 async function mergeDeposits(ctx: MergeContext) {
@@ -814,7 +842,7 @@ async function mergeDeposits(ctx: MergeContext) {
         const base = baseById.get(syncID);
         if (!local) {
             const bankName = String(remote.bankName || "");
-            const bank = await bankTargetForName(bankName);
+            const bank = await bankTargetForDeposit(bankName, remote.bankSyncID);
             const bankId = bank.bankId;
             const bankKey = bank.bankKey;
             const depositValues = [
@@ -854,17 +882,21 @@ async function mergeDeposits(ctx: MergeContext) {
         const rate = mergeField(ctx, "deposit", syncID, "rate", "利率", Number(local.rate) || 0, Number(remote.rate) || 0, base ? Number(base.rate) : undefined, isBlankZero);
         const interest = mergeField(ctx, "deposit", syncID, "interest", "利息", Number(local.interest) || 0, Number(remote.interest) || 0, base ? Number(base.interest) : undefined);
         const order = mergeField(ctx, "deposit", syncID, "order", "排序", Number(local.sortOrder) || 0, Number(remote.order) || 0, base ? Number(base.order) : undefined, isBlankOrder);
-        const changed = bankName !== String(local.bankName || "") || timeOf(startDate) !== timeOf(new Date(Number(local.startDate)).toISOString()) || Number(amount) !== Number(local.amount || 0) || Number(years) !== Number(local.years || 0) || Number(rate) !== Number(local.rate || 0) || Number(interest) !== Number(local.interest || 0) || Number(order) !== Number(local.sortOrder || 0);
+        const remoteBankID = String(remote.bankSyncID || "").trim().toUpperCase();
+        const targetBank = remoteBankID || String(bankName || "").trim() !== String(local.bankName || "").trim()
+            ? (String(bankName || "").trim()
+                ? await bankTargetForDeposit(bankName, remote.bankSyncID)
+                : { bankId: Number(local.bankId) || 0, bankKey: String(local.bankKey || "") })
+            : { bankId: Number(local.bankId) || 0, bankKey: String(local.bankKey || "") };
+        const bankChanged = Number(targetBank.bankId) !== Number(local.bankId || 0) || String(targetBank.bankKey) !== String(local.bankKey || "");
+        const changed = bankChanged || bankName !== String(local.bankName || "") || timeOf(startDate) !== timeOf(new Date(Number(local.startDate)).toISOString()) || Number(amount) !== Number(local.amount || 0) || Number(years) !== Number(local.years || 0) || Number(rate) !== Number(local.rate || 0) || Number(interest) !== Number(local.interest || 0) || Number(order) !== Number(local.sortOrder || 0);
         const nextUpdatedAt = Math.max(timeOf(local.updatedAt), timeOf(remote.updatedAt));
         if (!changed && nextUpdatedAt === timeOf(local.updatedAt)) {
             continue;
         }
-        const bank = String(bankName || "").trim()
-            ? await bankTargetForName(bankName)
-            : { bankId: Number(local.bankId) || 0, bankKey: String(local.bankKey || "") };
         await run(
             `UPDATE deposit_record SET bankId = ?, bankKey = ?, startDate = ?, amount = ?, years = ?, rate = ?, interest = ?, sortOrder = ?, updatedAt = ?, syncId = syncId + 1 WHERE id = ?`,
-            [bank.bankId, bank.bankKey, timeOf(startDate), amount, years, rate, interest, order, nextUpdatedAt, local.id]
+            [targetBank.bankId, targetBank.bankKey, timeOf(startDate), amount, years, rate, interest, order, nextUpdatedAt, local.id]
         );
         if (changed) {
             ctx.report.updatedDeposits += 1;
@@ -1468,114 +1500,6 @@ function disambiguateDuplicateIds(remote: SyncV2Payload): string[] {
     return warnings;
 }
 
-// 稳定 ID 的版本位为 5；随机生成的（新记录）是 4。
-function isStableUuid(id: string): boolean {
-    return String(id || "").trim().charAt(14).toUpperCase() === "5";
-}
-
-function legacyRecordKey(input: {
-    date: string | number | Date;
-    amount: number;
-    typeRaw: string;
-    category: string;
-    subCategory: string;
-    remark: string;
-    countInBudget: boolean;
-}): string {
-    const time = new Date(input.date as any).getTime();
-    return [
-        Number.isFinite(time) ? Math.round(time / 1000) : 0,
-        Math.round((Number(input.amount) || 0) * 100) / 100,
-        input.typeRaw,
-        input.category,
-        input.subCategory,
-        input.remark,
-        input.countInBudget ? 1 : 0,
-    ].join("|");
-}
-
-// 只针对"旧版按字段派生 ID"的记录：如果快照里这条 ID 本地没有，或同一条 ID 在快照里出现了多次，
-// 就按内容去找一条还没被占用的本地旧记录配对，避免合并时多插入一笔（新记录用随机 UUID，不会走到这里）。
-function pairLegacyRecords(ctx: MergeContext) {
-    const remote = ctx.remote.records || [];
-    const local = ctx.local.records || [];
-    if (remote.length === 0 || local.length === 0) {
-        return;
-    }
-    const normalize = (value: any) => String(value || "").toUpperCase();
-    const localIds = new Set(local.map((item) => normalize(item.syncID)).filter(Boolean));
-    const remoteIds = new Set(remote.map((item) => normalize(item.syncID)).filter(Boolean));
-    for (const stone of ctx.remoteTombstones.values()) {
-        if (String(stone.type || "").toLowerCase() === "record") {
-            remoteIds.add(normalize(stone.syncID));
-        }
-    }
-    const claimed = new Set<string>();
-    const occurrence = new Map<string, number>();
-    const candidates = new Map<string, string[]>();
-    for (const item of local) {
-        const id = normalize(item.syncID);
-        if (!id || !isStableUuid(id)) {
-            continue;
-        }
-        const key = legacyRecordKey({
-            date: item.date,
-            amount: Number(item.amount) || 0,
-            typeRaw: item.typeRaw === "income" ? "income" : "expense",
-            category: String(item.category || ""),
-            subCategory: String(item.subCategory || ""),
-            remark: String(item.remark || ""),
-            countInBudget: item.countInBudget !== false,
-        });
-        const list = candidates.get(key) || [];
-        list.push(id);
-        candidates.set(key, list);
-    }
-    for (const item of remote) {
-        const id = normalize(item.syncID);
-        if (!id) {
-            continue;
-        }
-        const count = (occurrence.get(id) || 0) + 1;
-        occurrence.set(id, count);
-        if (item.deletedAt) {
-            continue;
-        }
-        // 第一次出现且本地有同 ID：正常按 ID 匹配，并占住这条本地记录
-        if (localIds.has(id) && !claimed.has(id)) {
-            claimed.add(id);
-            continue;
-        }
-        // 其余情况只处理"旧版稳定 ID"（v5）：同一 ID 的重复出现，或本地没有的旧 ID（手机端已修复过的加盐 ID），
-        // 都按内容找一条未被占用的本地旧记录配对；新记录是随机 UUID（v4），不会走这里。
-        if (!isStableUuid(id)) {
-            continue;
-        }
-        const key = legacyRecordKey({
-            date: item.date,
-            amount: Number(item.amount) || 0,
-            typeRaw: item.typeRaw === "income" ? "income" : "expense",
-            category: String(item.category || ""),
-            subCategory: String(item.subCategory || ""),
-            remark: String(item.remark || ""),
-            countInBudget: item.countInBudget !== false,
-        });
-        const list = candidates.get(key);
-        if (!list || list.length === 0) {
-            continue;
-        }
-        while (list.length > 0) {
-            const localId = list.shift() as string;
-            if (!claimed.has(localId) && !remoteIds.has(localId)) {
-                claimed.add(localId);
-                item.syncID = localId;
-                ctx.report.warnings.push(`record: 快照项 ${id} 与本地 ${localId} 内容相同，按同一条合并`);
-                break;
-            }
-        }
-    }
-}
-
 async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, preview = false, resolutions?: ConflictResolutionInput): Promise<SyncMergeReport> {
     if (!remote || Number(remote.schemaVersion) < 2 || !remote.deviceID) {
         throw new Error("不是可合并的 v2 快照");
@@ -1625,9 +1549,6 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
         report,
     };
     buildLocalKnown(ctx);
-    if (!replace) {
-        pairLegacyRecords(ctx);
-    }
     ctx.report.warnings.push(...disambiguateDuplicateIds(remote));
     if (ctx.report.warnings.length > 0) {
         logInfo("v2 merge adjusted ids: " + ctx.report.warnings.join("; "));

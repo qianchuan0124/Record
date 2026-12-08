@@ -1,9 +1,9 @@
-# 桌面端备份同步协议 v2.9
+# 桌面端备份同步协议 v2.11
 
 > 对应实现：`src/utils/CloudSync.ts`、`src/utils/SyncV2.ts`、`src/utils/SyncV2Merge.ts`、`src/utils/StableUUID.ts`、`src/utils/MobileAuxSync.ts`、`src/utils/PendingBills.ts`、`src/db/Database.ts`
 > 对应移动端协议：v1.8 快照 + v2.1 合并
 > 适用端：Record macOS 桌面版
-> 最后更新：2026-12-04
+> 最后更新：2026-12-08
 
 ## 1. 传输方式与边界
 
@@ -25,7 +25,7 @@
     ├── record_20261122_101500_a1b2_manual.db
     ├── record_20261122_101500_a1b2_manual.categories.json
     ├── record_20261122_120000_a1b2_auto.db
-    ├── record-state-<deviceID>.json        # v2 固定状态，每设备一份
+    ├── .record-state-<deviceID>.json        # v2 固定状态，每设备一份
     └── record-backup-yyyyMMdd-HHmmss-<deviceID>.json  # v2 版本快照，最多 5 份
 ```
 
@@ -160,7 +160,7 @@ record_yyyyMMdd_HHmmss_<deviceTag>_<mode>[_n].db
 - 业务数据变化后延迟 60 秒写快照，避免连续操作频繁写盘。
 - 应用启动后约 5 秒触发首次检查；之后按 15 秒周期检查。
 - 先判断内容指纹是否变化，再创建 `auto` 快照。
-- 自动同步开启时：本地有未备份改动则自动上传；主进程每 15 秒触发一次 v2 检查，v2 对端出现更新的 `record-state-*` 时自动合并最新一个，冲突进入选择页。自动同步关闭时不发送检查事件、也不扫描远端；需要手动恢复时，从「选择要同步到的版本」选择 V2 行。
+- 自动同步开启时：本地有未备份改动则自动上传；主进程每 15 秒触发一次 v2 检查，v2 对端出现更新的 `.record-state-*` 时自动合并最新一个，冲突进入选择页。自动同步关闭时不发送检查事件、也不扫描远端；需要手动恢复时，从「选择要同步到的版本」选择 V2 行。
 
 ## 5. 快照保留与清理
 
@@ -230,6 +230,7 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 - `salaryTaxMonthMode` 和 `includePayroll` 读取时可单独出现；但桌面端作为导出端，只要输出 `payrollSettings`，就必须包含 `salaryTaxMonthMode`（没有 `payroll` 行时写默认 `current`），以兼容旧版 iOS 的必填 DTO；不能只输出 `includePayroll`。
 - `deposit_bank` 不整体删除；先按 `customBanks[]` 恢复非内置银行，再重建存款记录；存款中缺失的移动端银行名称会补建为自定义银行。
 - 移动端 `customBanks[].colorHex/order` 映射到 `deposit_bank.colorHex` / `sortOrder`。
+- 移动端 v1.1 恢复现在会保留 `records`、`salaries`、`bonuses`、`budgets`、`customBanks`、`deposits` 的 `syncID`/`syncUuid`；缺失时按字段内容生成稳定 ID，重复内容才用备份内序号消歧，同一备份重复恢复身份不变。
 - 移动端日期为 ISO 8601；桌面端统一取本地当天 00:00 存储，避免时区导致跨日。
 - 移动端 `typeRaw` 的 `expense` / `income` 映射为桌面端 `支出` / `收入`。
 - 未知字段忽略；缺少 `hardware` 或 `budgetSettings` 不阻断恢复。
@@ -283,7 +284,7 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 
 移动端 v2.1 新增/明确的字段和文件，桌面端兼容情况：
 
-- `record-state-<deviceID>.json` / `record-backup-yyyyMMdd-HHmmss-<deviceID>.json`：桌面端扫描并纳入 v2 版本列表，`record-state-*` 作为自动合并源。
+- `.record-state-<deviceID>.json` / `record-backup-yyyyMMdd-HHmmss-<deviceID>.json`：桌面端扫描并纳入 v2 版本列表，`.record-state-*` 作为自动合并源。
 - `schemaVersion: 2`、`platform`、`originPlatform`：桌面端读取并按 `ios`/`desktop` 展示来源。
 - 实体级 `deletedAt` 和顶层 `tombstones`：桌面端对账单、分类、银行、存款、工资、年终奖、预算都会先按 `deletedAt` 过滤，不会把远端已删除实体重新插入。
 - `syncID` 大写 UUID：桌面端统一大写后按 `syncID` 对齐。
@@ -298,7 +299,7 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 ## 8. 冲突与限制
 
 - 旧 `.db` 快照仍以整库恢复为准；v1 移动端 JSON 仍按整库导入；v2 JSON 支持字段级合并和冲突选择。
-- 同一秒内多设备写旧 `.db` 快照会通过 `_n` 后缀避免文件名冲突；v2 JSON 通过 `record-state-*` / `record-backup-*` 做字段级合并。v2 备份名带设备 ID，同设备同秒再追加 `-n`，避免两台设备互相覆盖。
+- 同一秒内多设备写旧 `.db` 快照会通过 `_n` 后缀避免文件名冲突；v2 JSON 通过 `.record-state-*` / `record-backup-*` 做字段级合并。v2 备份名带设备 ID，同设备同秒再追加 `-n`，避免两台设备互相覆盖。
 - 桌面端 `latest.json` 继续服务旧 `.db`；v2 JSON 独立扫描，不依赖 `latest.json`。
 - `latest.json` 不包含 `schemaVersion`；表结构由打开数据库时的升级逻辑补齐。
 - 当前 v2 快照仍是全量 JSON 交换；数据量很大时需要后台线程/流式处理。
@@ -326,7 +327,7 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 桌面端以本地 `records.db` 为主库，v2 JSON 仅作为跨端交换层：
 
 - 每次 `.db` 备份后额外生成：
-  - `record-state-<deviceID>.json`
+  - `.record-state-<deviceID>.json`
   - `record-backup-yyyyMMdd-HHmmss-<deviceID>.json`
 - 快照写入 `schemaVersion: 2`、`deviceID`、`platform: desktop`、实体稳定 `syncID`、`updatedAt`、`deletedAt`、`originPlatform` 和 `tombstones`。
 - v2 备份命名为 `record-backup-yyyyMMdd-HHmmss-<deviceID>.json`：设备 ID 隔离不同设备的同秒备份；同设备同秒再追加 `-1`、`-2`，避免覆盖。
@@ -338,13 +339,13 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
   - 冲突保留本机，用户可在冲突页逐项选择本机/对方；
   - 墓碑 5 年；场景固定文件的 tombstone/processed 继续 90 天。
   - 本机从未存在过的远端删除会写入 `sync-tombstones-v2.json`，导出时继续携带，避免跨设备转发时丢失删除状态。
-- 自动同步开关同时控制自动检测和自动合并，不再单独提供“自动合并”开关。自动同步关闭时主进程不发送 v2 检查事件，也不扫描远端；手动恢复从「选择要同步到的版本」选择 V2 行。开启后每 15 秒检查一次，只比较最新的一个远端 `record-state-*`：无冲突自动应用，遇到冲突进入选择页。用户仍可选择：
+- 自动同步开关同时控制自动检测和自动合并，不再单独提供“自动合并”开关。自动同步关闭时主进程不发送 v2 检查事件，也不扫描远端；手动恢复从「选择要同步到的版本」选择 V2 行。开启后每 15 秒检查一次，只比较最新的一个远端 `.record-state-*`：无冲突自动应用，遇到冲突进入选择页。用户仍可选择：
   - 云端最新覆盖本机（先备份本机数据库，只覆盖 v2 主数据）；
   - 进入合并页面逐项选择来源；
   - 稍后处理。
 - 旧 `.db` 快照继续可读取/恢复；旧移动端 v1 JSON 继续整库导入，不能做精确字段级合并。
-- 「选择要同步到的版本」展示其他设备的 v2 `record-state-*` / `record-backup-*`，以及本机历史 `record-backup-*`；本机 `record-state-*` 不展示。
-  - `record-state-*` 行会预计算冲突，显示「可合并」标签；有冲突时额外显示「有冲突」标签。
+- 「选择要同步到的版本」展示其他设备的 v2 `.record-state-*` / `record-backup-*`，以及本机历史 `record-backup-*`；本机 `.record-state-*` 不展示。
+  - `.record-state-*` 行会预计算冲突，显示「可合并」标签；有冲突时额外显示「有冲突」标签。
   - `record-backup-*` 不预计算冲突，选中恢复时才做只读预览。
   - V2 行按钮统一为「恢复到本机」。
   - 无冲突直接合并；有冲突先弹「发现同步冲突」，可选择「直接用对方覆盖」「逐项合并」或「先不处理」。
@@ -413,7 +414,7 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 
 状态与快照：
 
-- `record-state-<deviceID>.json`：每台设备固定状态，自动合并优先读取；版本列表打开时预计算冲突标签。
+- `.record-state-<deviceID>.json`：每台设备固定状态，自动合并优先读取；版本列表打开时预计算冲突标签。
 - 桌面端扫描 `记账清单/` 和同步根目录；稳定 `syncID` 统一大写，兼容 Swift UUID 字符串。
 - `record-backup-yyyyMMdd-HHmmss-<deviceID>.json`：版本快照，最多 5 份；设备 ID 防止同秒跨设备重名，同设备同秒追加 `-n`。历史备份不预计算冲突，选中恢复时再预览。
 - 两者均不包含已处理场景记录的媒体；媒体只留在移动端。
@@ -424,10 +425,10 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
 - **v2.1（2026-12-04）**
   - 增加 `sync-tombstones-v2.json`，持久化本机从未存在的远端墓碑，保证跨多台设备转发不丢删除状态。
   - v2 备份文件名增加设备 ID，并在同设备同秒追加 `-n`，修复两台设备同秒备份互相覆盖。
-  - 自动合并改为遍历全部其他设备 `record-state-*`，冲突时暂停剩余设备。
+  - 自动合并改为遍历全部其他设备 `.record-state-*`，冲突时暂停剩余设备。
 - **v2.2（2026-12-04）**
   - 删除独立“自动合并”开关，勾选“自动同步”即默认自动合并。
-  - 自动合并只对比最新一个远端 `record-state-*`，不再遍历全部 peer。
+  - 自动合并只对比最新一个远端 `.record-state-*`，不再遍历全部 peer。
 - **v2.3（2026-12-04）**
   - 自动检测绑定自动同步：自动同步关闭时不主动扫描远端。
   - 版本选择页增加远端 V2 状态行，选择后进入合并页而不是旧版整库覆盖。
@@ -440,7 +441,7 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
   - 用户在冲突页确认后才写入无冲突数据和选择结果；取消不留下半合并状态。
   - 合并预览与真实合并串行执行，避免并发时写操作被预览标志影响。
 - **v2.6（2026-12-04）**
-  - V2 列表标签改为「可合并」；`record-state-*` 预计算冲突，「有冲突」标签只在确有冲突时显示。
+  - V2 列表标签改为「可合并」；`.record-state-*` 预计算冲突，「有冲突」标签只在确有冲突时显示。
   - `record-backup-*` 不主动计算冲突，选中恢复时才做只读预览。
   - V2 有冲突时先弹出「发现同步冲突」，支持直接覆盖、逐项合并或先不处理。
   - 冲突选择确认前不写数据库、不推进 Base；取消不留半合并状态。
@@ -460,7 +461,19 @@ v1 移动端 JSON 按 v1.8 的整库覆盖语义处理；v2 移动端 JSON 按�
   - 存款记录按 `bankKey` 解析内置/自定义银行名，修复 V2 导出和迁移时银行名丢失。
   - 冲突合并保持单事务；无变化的预算/工资设置不再重复写入。
 - **v2.9（2026-12-04）**
-  - 对齐移动端 v2.1：确认 `record-state-*`、`schemaVersion: 2`、`originPlatform`、实体级 `deletedAt`、顶层 `tombstones` 和 `syncID` 大小写均已兼容。
+  - 对齐移动端 v2.1：确认 `.record-state-*`、`schemaVersion: 2`、`originPlatform`、实体级 `deletedAt`、顶层 `tombstones` 和 `syncID` 大小写均已兼容。
   - 明确移动端顶层 `sceneProfiles` / `sceneSamples` 不进入桌面 v2 主数据，继续通过固定文件镜像。
   - `.db` 分类侧车同时写 `category.custom` 和移动端导入读取的 `default` 别名，兼容两端分类恢复。
   - 保持 v1 移动端 JSON 的整库导入路径不变。
+- **v2.10（2026-12-08）**
+  - 每次同步前 / 后扫描 `record` 的 `category`、`subCategory`、`remark`，发现 U+FFFD 替换字符时把记录标记为删除。
+  - 不物理删除，保留 `syncUuid`；下一次 v2 导出会携带对应 `record` 墓碑，避免其他端继续回传乱码副本。
+  - 清理覆盖手动 / 自动快照、v2 合并、冲突处理、旧 `.db` 恢复和移动端 JSON 导入。
+  - v2.10 只改变桌面端本地合并 / 清理行为，不新增字段、不改变 `schemaVersion: 2` 的 payload 结构；移动端和旧桌面端不需要协议迁移。
+- **v2.11（2026-12-08）**
+  - 账单、工资、年终奖、预算、存款、银行只按 `syncUuid` / `syncID` 识别；分类继续按父分类 + 名称唯一。
+  - 同一天、同金额但 `syncID` 不同的工资视为两笔合法记录，不再自动合并或标记删除。
+  - 启动或同步后检查同内容但不同 ID 的业务数据组，支持逐组保留/合并；合并保留最新整条并写墓碑，银行删除时重映射存款引用。
+  - 重复审核只按「日期 + 基本工资 + 加班费 + 一次性奖金 + 五险一金」匹配；税额/税率只参与展示和字段合并。
+  - 历史重复工资不再静默清理，同步后由弹窗让用户选择；税率修正仍沿用持久 `syncUuid`，不会产生新身份。
+  - 不新增字段，不改变 `schemaVersion: 2` 的 payload 结构。

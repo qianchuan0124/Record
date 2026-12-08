@@ -121,6 +121,33 @@
       </el-table>
     </el-dialog>
 
+    <el-dialog
+      v-model="importPreviewVisible"
+      :title="L10n.import_preview_title"
+      width="460"
+      align-center>
+      <div class="import-preview">
+        <p class="preview-title">{{ L10n.import_preview_tip }}</p>
+        <div class="preview-counts">
+          <span
+            v-for="item in previewItems"
+            :key="item.label"
+            class="preview-count">
+            {{ item.label }} {{ item.count }}
+          </span>
+        </div>
+        <p class="preview-replace-tip">{{ L10n.replace_import_tip }}</p>
+      </div>
+      <template #footer>
+        <el-button @click="cancelImport">{{ L10n.cancel }}</el-button>
+        <el-button :loading="importLoading" type="primary" @click="applyImport('merge')">
+          {{ L10n.merge_import }}
+        </el-button>
+        <el-button :loading="importLoading" type="danger" @click="applyImport('replace')">
+          {{ L10n.replace_import }}
+        </el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="syncDataVisible" width="640" align-center>
       <div v-if="syncType === 'prepare'" class="sync-start-container">
         <div class="sync-start-left">
@@ -191,10 +218,11 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, onMounted, watch } from "vue";
+import { computed, ref, onMounted, watch } from "vue";
 import { Check, WarnTriangleFilled } from "@element-plus/icons-vue";
 import {
   ElMessage,
+  ElMessageBox,
   UploadFile,
   UploadInstance,
   UploadProps,
@@ -211,10 +239,18 @@ import {
   downloadWorkbook,
   exportWorkbookData,
   parsePayrollRows,
+  parseDepositRows,
+  parseBankRows,
+  parseCategoryRows,
+  parseSettingsRows,
+  importExcelExtras,
+  clearExcelData,
 } from "./Manager";
 import * as XLSX from "xlsx";
 import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
+import { ExcelImportError, runExcelImport } from "@/utils/ExcelImportRunner";
 import { importPayroll, logError } from "@/utils/DataCenter";
+import { backupLocalBeforeImport, finishLocalImportBackup, pendingLocalImportBackup, restoreLocalImportBackup } from "./CloudSyncManager";
 import { IpcType } from "@/models/IpcResponse";
 import QrcodeVue from "qrcode.vue";
 import { info } from "@/configs/Info";
@@ -224,22 +260,66 @@ const tipInfo = ref("");
 const tipType = ref<"export" | "import">("export");
 const exportLoading = ref(false);
 const importColumns = [
-  L10n.time,
-  L10n.type,
+  L10n.record_list,
+  L10n.budget,
+  L10n.salary,
+  L10n.annual_bonus,
+  L10n.deposit,
+  L10n.bank,
   L10n.category,
-  L10n.sub_category,
-  L10n.amount,
-  L10n.remark,
-  L10n.count_in_budget,
+  L10n.settings,
 ];
 
 const importFailedVisible = ref(false);
 const failedData = ref<ImportFailedResult[]>([]);
 const importResult = ref<Boolean | null>(null);
+const importPreviewVisible = ref(false);
+const importLoading = ref(false);
+const pendingImport = ref<PendingImport | null>(null);
 const upload = ref<UploadInstance>();
 const syncDataVisible = ref(false);
 const qrCode = ref("");
 const syncType = ref<"prepare" | "start" | "success" | "failed">("prepare");
+
+interface PendingImport {
+  records: ReturnType<typeof parseImportData>[1];
+  payroll: ReturnType<typeof parsePayrollRows>;
+  deposit: ReturnType<typeof parseDepositRows>;
+  banks: ReturnType<typeof parseBankRows>;
+  categories: ReturnType<typeof parseCategoryRows>;
+  settings: ReturnType<typeof parseSettingsRows>;
+  presentSheets: string[];
+  failed: ImportFailedResult[];
+}
+
+const previewItems = computed(() => {
+  const payload = pendingImport.value;
+  if (!payload) {
+    return [];
+  }
+  const present = new Set(payload.presentSheets);
+  const hasBudgetCycle = [
+    payload.settings.budgetCycleEnabled,
+    payload.settings.budgetStartDay,
+    payload.settings.budgetEndDay,
+  ].some((value) => value !== undefined);
+  const settingsCount = [
+    payload.settings.taxMonthMode,
+    hasBudgetCycle ? true : undefined,
+    payload.settings.budgetIncomeMode,
+    payload.settings.includePayroll,
+  ].filter((value) => value !== undefined).length;
+  return [
+    { label: L10n.record_list, count: present.has("账单") || present.has(L10n.record_list) ? payload.records.length : 0, visible: present.has("账单") || present.has(L10n.record_list) },
+    { label: L10n.budget, count: payload.payroll.budgets.length, visible: present.has("预算") },
+    { label: L10n.salary, count: payload.payroll.salaries.length, visible: present.has("工资") },
+    { label: L10n.annual_bonus, count: payload.payroll.bonuses.length, visible: present.has("年终奖") },
+    { label: L10n.deposit, count: payload.deposit.deposits.length, visible: present.has("存款") },
+    { label: L10n.bank, count: payload.banks.length, visible: present.has("银行") },
+    { label: L10n.category, count: payload.categories.length, visible: present.has("分类") },
+    { label: L10n.settings, count: settingsCount, visible: present.has("设置") },
+  ].filter((item) => item.visible);
+});
 
 async function syncData() {
   syncDataVisible.value = true;
@@ -286,11 +366,23 @@ function handleChange(file: UploadFile) {
         }
         return XLSX.utils.sheet_to_json(workbook.Sheets[name]);
       };
-      const payrollSheetNames = [L10n.salary, L10n.annual_bonus, "预算"];
-      const hasPayrollSheets = workbook.SheetNames.some((name) => payrollSheetNames.includes(name));
-      const recordSheetName = workbook.SheetNames.includes(L10n.record_list)
-        ? L10n.record_list
-        : (hasPayrollSheets ? "" : workbook.SheetNames[0]);
+      const presentSheets = workbook.SheetNames.filter((name) =>
+        ["账单", L10n.record_list, "预算", L10n.salary, L10n.annual_bonus, "存款", "银行", "分类", "设置"].includes(name)
+      );
+      const hasRecordSheet = workbook.SheetNames.includes("账单") || workbook.SheetNames.includes(L10n.record_list);
+      const fallbackSheet = !hasRecordSheet && presentSheets.length === 0 ? (workbook.SheetNames[0] || "") : "";
+      if (fallbackSheet) {
+        presentSheets.push("账单");
+      }
+      const recordSheetName = workbook.SheetNames.includes("账单")
+        ? "账单"
+        : (workbook.SheetNames.includes(L10n.record_list) ? L10n.record_list : fallbackSheet);
+      if (presentSheets.length === 0) {
+        importResult.value = false;
+        failedData.value = [{ errorIndex: L10n.import_failed, errorInfo: L10n.import_data_tips }];
+        ElMessage.error(L10n.import_failed);
+        return;
+      }
       const jsonData = sheetJson(recordSheetName);
       const [failedRes, records] = parseImportData(jsonData);
       const payroll = parsePayrollRows(
@@ -298,6 +390,10 @@ function handleChange(file: UploadFile) {
         sheetJson(L10n.annual_bonus),
         sheetJson("预算")
       );
+      const deposit = parseDepositRows(sheetJson("存款"));
+      const banks = parseBankRows(sheetJson("银行"));
+      const categories = parseCategoryRows(sheetJson("分类"));
+      const settings = parseSettingsRows(sheetJson("设置"));
       if (
         (records.length === 0 && failedRes.length !== 0) ||
         failedRes.length > 10
@@ -306,33 +402,118 @@ function handleChange(file: UploadFile) {
         importResult.value = false;
         failedData.value = failedRes;
         return;
-      } else {
-        try {
-          await importData(records);
-          if (payroll.salaries.length > 0 || payroll.bonuses.length > 0 || payroll.budgets.length > 0) {
-            await importPayroll({
-              salaries: payroll.salaries,
-              bonuses: payroll.bonuses,
-              budgets: payroll.budgets,
-            });
-          }
-          importResult.value = true;
-          failedData.value = [...failedRes, ...payroll.failed];
-          ElMessage.success(L10n.import_success);
-          notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
-        } catch (error) {
-          if (error instanceof Error) {
-            ElMessage.error(error.message);
-          } else {
-            ElMessage.error(L10n.import_failed);
-          }
-          importResult.value = false;
-          failedData.value = failedRes;
-        }
       }
+      pendingImport.value = {
+        records,
+        payroll,
+        deposit,
+        banks,
+        categories,
+        settings,
+        presentSheets,
+        failed: [...failedRes, ...payroll.failed, ...deposit.failed],
+      };
+      importPreviewVisible.value = true;
     };
   }
 }
+
+function cancelImport() {
+  pendingImport.value = null;
+  importPreviewVisible.value = false;
+}
+
+async function applyImport(mode: "merge" | "replace") {
+  const payload = pendingImport.value;
+  if (!payload || importLoading.value) {
+    return;
+  }
+  importLoading.value = true;
+  try {
+    const { extras, backupFolder } = await runExcelImport(payload, mode, {
+      backupLocalBeforeImport,
+      restoreLocalImportBackup,
+      clearExcelData,
+      importData,
+      importPayroll,
+      importExcelExtras: (extrasPayload, importMode) => importExcelExtras({
+        ...extrasPayload,
+        deposits: payload.deposit.deposits,
+        banks: payload.banks,
+        categories: payload.categories,
+        settings: payload.settings,
+        categorySheetPresent: payload.presentSheets.includes("分类"),
+      }, importMode),
+    });
+    importResult.value = true;
+    failedData.value = [...payload.failed, ...extras.failed];
+    window.dispatchEvent(new CustomEvent("record-sync-salary-review-reset"));
+    ElMessage.success(L10n.import_success);
+    notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
+    try {
+      await finishLocalImportBackup(backupFolder);
+    } catch (error) {
+      logError("finish import backup failed:" + error);
+    }
+    upload.value?.clearFiles();
+    importPreviewVisible.value = false;
+    pendingImport.value = null;
+  } catch (error) {
+    const restored = error instanceof ExcelImportError && error.restored;
+    if (restored) {
+      window.dispatchEvent(new CustomEvent("record-sync-salary-review-reset"));
+      notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
+      const skipped = error instanceof ExcelImportError ? error.sidecarsSkipped : [];
+      if (skipped.length > 0) {
+        ElMessage.warning(`${L10n.import_backup_restored_sidecars}${skipped.join("、")}`);
+      } else {
+        ElMessage.warning(L10n.import_backup_restored);
+      }
+    } else if (error instanceof ExcelImportError) {
+      ElMessage.error(`${L10n.import_backup_restore_failed}${error.backupFolder}`);
+    } else if (error instanceof Error) {
+      ElMessage.error(error.message);
+    } else {
+      ElMessage.error(L10n.import_failed);
+    }
+    importResult.value = false;
+    failedData.value = payload.failed;
+    // 无论恢复成功还是失败，都关闭旧预览，避免用已失效的 payload 再次覆盖。
+    importPreviewVisible.value = false;
+    pendingImport.value = null;
+  } finally {
+    importLoading.value = false;
+  }
+}
+
+async function checkPendingImportBackup() {
+  try {
+    const folder = await pendingLocalImportBackup();
+    if (!folder) {
+      return;
+    }
+    await ElMessageBox.confirm(
+      L10n.pending_import_restore_message,
+      L10n.pending_import_restore_title,
+      { type: "warning", confirmButtonText: L10n.pending_import_restore_confirm, cancelButtonText: L10n.cancel }
+    );
+    const result = await restoreLocalImportBackup(folder);
+    notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
+    if (result.sidecarsSkipped.length > 0) {
+      ElMessage.warning(`${L10n.import_backup_restored_sidecars}${result.sidecarsSkipped.join("、")}`);
+    } else {
+      ElMessage.success(L10n.pending_import_restore_success);
+    }
+  } catch (error) {
+    if (error !== "cancel" && error !== "close") {
+      logError("check pending import backup failed:" + error);
+    }
+  }
+}
+
+onMounted(() => {
+  void checkPendingImportBackup();
+});
 
 const handleExceed: UploadProps["onExceed"] = (files) => {
   upload.value!.clearFiles();
@@ -598,4 +779,41 @@ const svg = `
   justify-content: flex-end;
   gap: 10px;
 }
+
+.import-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preview-title {
+  margin: 0;
+  font-size: 13px;
+  color: #1b1f27;
+}
+
+.preview-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preview-count {
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: #f6f5fb;
+  font-size: 12px;
+  color: #5d547e;
+}
+
+.preview-replace-tip {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff7e6;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b26a00;
+}
+
 </style>

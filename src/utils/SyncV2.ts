@@ -7,6 +7,7 @@ import { getDb, userDataPath, customCategoryPath, stampMissingSyncIdentity } fro
 import { stableBankId, stableBonusId, stableBudgetId, stableCategoryId, stableDepositId, stableRecordId, stableSalaryId } from "./StableUUID";
 import { presetByIcon } from "@/configs/BankPresets";
 import { categoryColor, categoryIconChar } from "@/configs/CategoryPalette";
+import { CategoryMetaEntry, categoryMetaKey } from "@/models/CategoryMeta";
 
 export interface SyncTombstoneDTO {
     type: string;
@@ -59,6 +60,7 @@ export interface SyncDepositDTO {
     deletedAt: string | null;
     originPlatform: string | null;
     bankName: string;
+    bankSyncID?: string;
     amount: number;
     startDate: string;
     years: number;
@@ -349,6 +351,53 @@ function saveCategoryMeta(meta: { [key: string]: CategoryMeta }) {
     }
 }
 
+export function getCategoryMetaEntries(): CategoryMetaEntry[] {
+    const meta = readCategoryMeta();
+    const result: CategoryMetaEntry[] = [];
+    for (const [key, value] of Object.entries(meta)) {
+        const separator = key.indexOf("\u0001");
+        const parentName = separator >= 0 ? key.slice(0, separator) : "";
+        const name = separator >= 0 ? key.slice(separator + 1) : key;
+        if (!name) {
+            continue;
+        }
+        result.push({
+            parentName,
+            name,
+            icon: value.icon,
+            colorHex: value.colorHex,
+            order: value.order,
+            isArchived: value.isArchived,
+            isSystem: value.isSystem,
+        });
+    }
+    return result;
+}
+
+export function saveCategoryMetaEntries(entries: CategoryMetaEntry[], replace = false): void {
+    const meta = replace ? {} : readCategoryMeta();
+    for (const entry of entries) {
+        const name = String(entry.name || "").trim();
+        if (!name) {
+            continue;
+        }
+        const parentName = String(entry.parentName || "").trim();
+        const key = categoryMetaKey(parentName, name);
+        const old = meta[key] || {};
+        meta[key] = {
+            ...old,
+            icon: entry.icon !== undefined ? String(entry.icon) : old.icon,
+            colorHex: entry.colorHex !== undefined ? String(entry.colorHex) : old.colorHex,
+            order: entry.order !== undefined ? Number(entry.order) || 0 : old.order,
+            isArchived: entry.isArchived !== undefined ? !!entry.isArchived : old.isArchived,
+            isSystem: entry.isSystem !== undefined ? !!entry.isSystem : old.isSystem,
+            updatedAt: Date.now(),
+            originPlatform: "desktop",
+        };
+    }
+    saveCategoryMeta(meta);
+}
+
 export function saveCategoryMetaFromList(categories: SyncCategoryDTO[]) {
     const meta: { [key: string]: CategoryMeta } = {};
     for (const item of categories) {
@@ -520,7 +569,8 @@ function resolveDepositBankName(bankName: any, bankKey: any): string {
 async function exportDeposits(now: number, tombstones: SyncTombstoneDTO[]): Promise<SyncDepositDTO[]> {
     const rows = await queryAll(
         `SELECT d.id, d.startDate, d.amount, d.years, d.rate, d.interest, d.sortOrder, d.bankKey,
-                COALESCE(b.name, '') AS bankName, d.syncUuid, d.updatedAt, d.deletedAt, d.originPlatform, d.isDeleted
+                COALESCE(b.name, '') AS bankName, b.syncUuid AS bankSyncUuid,
+                d.syncUuid, d.updatedAt, d.deletedAt, d.originPlatform, d.isDeleted
          FROM deposit_record d
          LEFT JOIN deposit_bank b ON b.id = CASE
              WHEN d.bankKey LIKE 'c:%' THEN CAST(substr(d.bankKey, 3) AS INTEGER)
@@ -551,6 +601,7 @@ async function exportDeposits(now: number, tombstones: SyncTombstoneDTO[]): Prom
             deletedAt,
             originPlatform: row.originPlatform || "desktop",
             bankName,
+            bankSyncID: String(row.bankSyncUuid || "").toUpperCase(),
             amount: Number(row.amount) || 0,
             startDate: iso(row.startDate, now),
             years: Number(row.years) || 0,
@@ -770,11 +821,38 @@ function uniqueBackupFile(folder: string, deviceID: string): string {
     return path.join(folder, name);
 }
 
+function migrateLegacyStateFiles(folder: string) {
+    for (const name of fs.readdirSync(folder)) {
+        if (!/^record-state-.*\.json$/i.test(name)) {
+            continue;
+        }
+        const source = path.join(folder, name);
+        const target = path.join(folder, `.${name}`);
+        try {
+            if (fs.existsSync(target)) {
+                const sourceTime = fs.statSync(source).mtimeMs;
+                const targetTime = fs.statSync(target).mtimeMs;
+                if (sourceTime > targetTime) {
+                    fs.unlinkSync(target);
+                    fs.renameSync(source, target);
+                } else {
+                    fs.unlinkSync(source);
+                }
+            } else {
+                fs.renameSync(source, target);
+            }
+        } catch {
+            // ignore migration failures; the state file is rewritten below
+        }
+    }
+}
+
 export async function writeV2Files(folder: string): Promise<V2FileResult> {
     fs.mkdirSync(folder, { recursive: true });
+    migrateLegacyStateFiles(folder);
     const payload = await exportV2Payload();
     const json = JSON.stringify(payload, null, 2);
-    const stateFile = path.join(folder, `record-state-${payload.deviceID}.json`);
+    const stateFile = path.join(folder, `.record-state-${payload.deviceID}.json`);
     const backupFile = uniqueBackupFile(folder, payload.deviceID);
     writeAtomic(stateFile, json);
     writeAtomic(backupFile, json);

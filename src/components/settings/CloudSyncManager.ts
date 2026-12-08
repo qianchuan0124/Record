@@ -54,6 +54,7 @@ export interface MobileBackupItem {
 export interface V2SnapshotItem {
   snapshot: string;
   device_id: string;
+  device_tag: string;
   device_label: string;
   platform: string;
   created_at: string;
@@ -103,9 +104,27 @@ export interface SyncMergeReport {
   conflicts: SyncConflict[];
 }
 
+export type DuplicateEntity = "record" | "bank" | "deposit" | "salary" | "bonus" | "budget";
+
+export interface SalaryDuplicateGroup {
+  entity: DuplicateEntity;
+  ids: number[];
+  syncUuids: string[];
+  count: number;
+  title: string;
+  subtitle: string;
+  key: string;
+}
+
+export interface SalaryDuplicateReview {
+  groups: SalaryDuplicateGroup[];
+  duplicateCount: number;
+}
+
 export interface V2MergeResult {
   report: SyncMergeReport;
   local_backup: string;
+  salary_review?: SalaryDuplicateReview;
 }
 
 export interface CloudSyncStatus {
@@ -175,6 +194,39 @@ export function mergeV2Snapshot(
 
 export function overwriteV2Snapshot(snapshot: string): Promise<V2MergeResult> {
   return invoke<V2MergeResult>(IpcType.CLOUD_SYNC_OVERWRITE_V2, snapshot);
+}
+
+export function backupLocalBeforeImport(): Promise<string> {
+  return invoke<string>(IpcType.CLOUD_SYNC_LOCAL_BACKUP);
+}
+
+export function restoreLocalImportBackup(folder: string): Promise<{ sidecarsSkipped: string[] }> {
+  return invoke<{ sidecarsSkipped: string[] }>(IpcType.CLOUD_SYNC_RESTORE_IMPORT_BACKUP, folder);
+}
+
+export function pendingLocalImportBackup(): Promise<string> {
+  return invoke<string>(IpcType.CLOUD_SYNC_PENDING_IMPORT_BACKUP);
+}
+
+export function finishLocalImportBackup(folder: string): Promise<boolean> {
+  return invoke<boolean>(IpcType.CLOUD_SYNC_FINISH_IMPORT_BACKUP, folder);
+}
+
+export function fetchSalaryReview(): Promise<SalaryDuplicateReview> {
+  return invoke<SalaryDuplicateReview>(IpcType.CLOUD_SYNC_SALARY_REVIEW);
+}
+
+export type DuplicateAction = "keep" | "merge" | "remove";
+
+export function resolveSalaryReview(
+  groups: SalaryDuplicateGroup[],
+  action: DuplicateAction | Record<string, DuplicateAction>
+): Promise<{ changed: number; reviewedIDs: string[] }> {
+  return invoke<{ changed: number; reviewedIDs: string[] }>(
+    IpcType.CLOUD_SYNC_RESOLVE_SALARY_REVIEW,
+    JSON.parse(JSON.stringify(groups)),
+    action
+  );
 }
 
 export function resolveV2Conflicts(conflicts: SyncConflict[], choices: { [key: string]: boolean }): Promise<number> {

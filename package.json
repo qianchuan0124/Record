@@ -23,7 +23,10 @@
     "postuninstall": "electron-builder install-app-deps",
     "dist:mac": "bash scripts/dist-mac.sh",
     "dist:win": "node scripts/electron-build.js --win",
-    "fix:win-integrity": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fix-win-integrity.ps1"
+    "fix:win-integrity": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fix-win-integrity.ps1",
+    "test:unit": "jest --config jest.config.js --runInBand",
+    "test:types": "tsc --noEmit -p tsconfig.test.json",
+    "test": "npm run test:unit"
   },
   "main": "background.js",
   "dependencies": {
@@ -46,6 +49,7 @@
     "@babel/core": "^7.12.16",
     "@babel/eslint-parser": "^7.12.16",
     "@types/electron-devtools-installer": "^2.2.0",
+    "@types/jest": "^27.5.2",
     "@typescript-eslint/eslint-plugin": "^5.4.0",
     "@typescript-eslint/parser": "^5.4.0",
     "@vue/cli-plugin-babel": "~5.0.0",

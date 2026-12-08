@@ -2,8 +2,11 @@ export interface DepositBank {
     id: number;
     name: string;
     icon: string;
+    colorHex?: string;
+    sortOrder?: number;
     isDeleted?: boolean;
     syncId?: number;
+    syncUuid?: string;
 }
 
 export interface DepositRecord {
@@ -18,6 +21,7 @@ export interface DepositRecord {
     sortOrder: number;
     isDeleted?: boolean;
     syncId?: number;
+    syncUuid?: string;
 }
 
 export interface DepositData {

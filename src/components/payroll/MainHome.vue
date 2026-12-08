@@ -4,6 +4,16 @@
       <div class="header-left">
         <span class="page-title">{{ L10n.payroll }}</span>
         <span class="page-subtitle">{{ L10n.salary }} · {{ L10n.annual_bonus }}</span>
+        <div class="year-picker">
+          <span class="year-label">{{ L10n.payroll_year }}</span>
+          <el-select v-model="selectedYear" size="small" class="year-select" :teleported="false">
+            <el-option
+              v-for="year in yearOptions"
+              :key="year"
+              :label="year === 'all' ? L10n.all : `${year}${L10n.year_unit}`"
+              :value="year" />
+          </el-select>
+        </div>
         <div class="overview-toggle" :title="L10n.payroll_overview_include">
           <span class="overview-label">{{ L10n.payroll_overview_include }}</span>
           <el-switch
@@ -17,12 +27,16 @@
       </div>
       <div class="header-stats">
         <div class="header-stat">
-          <span class="stat-label">{{ L10n.payroll_year_income }}</span>
-          <span class="stat-value income">+{{ yearIncome.toFixed(2) }}</span>
+          <span class="stat-label">{{ L10n.payroll_pre_tax }}</span>
+          <span class="stat-value">+{{ yearPreTax.toFixed(2) }}</span>
         </div>
         <div class="header-stat">
-          <span class="stat-label">{{ L10n.payroll_year_tax }}</span>
+          <span class="stat-label">{{ L10n.payroll_tax }}</span>
           <span class="stat-value tax">-{{ yearTax.toFixed(2) }}</span>
+        </div>
+        <div class="header-stat">
+          <span class="stat-label">{{ L10n.payroll_after_tax }}</span>
+          <span class="stat-value income">+{{ yearIncome.toFixed(2) }}</span>
         </div>
       </div>
     </div>
@@ -270,6 +284,7 @@ interface PayrollRow {
 
 const salaries = ref<SalaryRecord[]>(payrollCache.salaries);
 const bonuses = ref<AnnualBonus[]>(payrollCache.bonuses);
+const selectedYear = ref<number | "all">(new Date().getFullYear());
 const budgets = ref<BudgetItem[]>(payrollCache.budgets);
 const monthExpense = ref(payrollCache.monthExpense);
 const loading = ref(!payrollCache.loaded);
@@ -459,8 +474,27 @@ const budgetVisible = ref(false);
 const editingSalary = ref<SalaryRecord | null>(null);
 const editingBonus = ref<AnnualBonus | null>(null);
 
+const yearSalaries = computed(() =>
+  salaries.value.filter((item) =>
+    selectedYear.value === "all" || new Date(Number(item.date)).getFullYear() === selectedYear.value
+  )
+);
+const yearBonuses = computed(() =>
+  bonuses.value.filter((item) =>
+    selectedYear.value === "all" || new Date(Number(item.date)).getFullYear() === selectedYear.value
+  )
+);
+
+const yearOptions = computed<(number | "all")[]>(() => {
+  const years = new Set<number>([new Date().getFullYear()]);
+  [...salaries.value, ...bonuses.value].forEach((item) => {
+    years.add(new Date(Number(item.date)).getFullYear());
+  });
+  return ["all", ...Array.from(years).sort((left, right) => right - left)];
+});
+
 const tableRows = computed<PayrollRow[]>(() => {
-  const salaryItems: PayrollRow[] = salaries.value.map((item) => ({
+  const salaryItems: PayrollRow[] = yearSalaries.value.map((item) => ({
     key: `salary-${item.id}`,
     kind: "salary",
     id: item.id,
@@ -473,7 +507,7 @@ const tableRows = computed<PayrollRow[]>(() => {
     taxRate: Number(item.taxRate),
     netPay: Number(item.netPay),
   }));
-  const bonusItems: PayrollRow[] = bonuses.value.map((item) => ({
+  const bonusItems: PayrollRow[] = yearBonuses.value.map((item) => ({
     key: `bonus-${item.id}`,
     kind: "bonus",
     id: item.id,
@@ -639,25 +673,24 @@ const totalBudget = computed(() => monthIncome.value - budgetTotal.value);
 
 const remaining = computed(() => totalBudget.value - monthExpense.value);
 
+const yearPreTax = computed(() => {
+  const salaryGross = yearSalaries.value.reduce(
+    (sum, item) => sum + Number(item.baseSalary || 0) + Number(item.overtimePay || 0) + Number(item.oneTimeBonus || 0),
+    0
+  );
+  const bonusGross = yearBonuses.value.reduce((sum, item) => sum + Number(item.bonus || 0), 0);
+  return salaryGross + bonusGross;
+});
+
 const yearIncome = computed(() => {
-  const year = now.getFullYear();
-  const salaryNet = salaries.value
-    .filter((item) => new Date(Number(item.date)).getFullYear() === year)
-    .reduce((sum, item) => sum + Number(item.netPay || 0), 0);
-  const bonusNet = bonuses.value
-    .filter((item) => new Date(Number(item.date)).getFullYear() === year)
-    .reduce((sum, item) => sum + Number(item.netPay || 0), 0);
+  const salaryNet = yearSalaries.value.reduce((sum, item) => sum + Number(item.netPay || 0), 0);
+  const bonusNet = yearBonuses.value.reduce((sum, item) => sum + Number(item.netPay || 0), 0);
   return salaryNet + bonusNet;
 });
 
 const yearTax = computed(() => {
-  const year = now.getFullYear();
-  const salaryTax = salaries.value
-    .filter((item) => new Date(Number(item.date)).getFullYear() === year)
-    .reduce((sum, item) => sum + Number(item.tax || 0), 0);
-  const bonusTax = bonuses.value
-    .filter((item) => new Date(Number(item.date)).getFullYear() === year)
-    .reduce((sum, item) => sum + Number(item.tax || 0), 0);
+  const salaryTax = yearSalaries.value.reduce((sum, item) => sum + Number(item.tax || 0), 0);
+  const bonusTax = yearBonuses.value.reduce((sum, item) => sum + Number(item.tax || 0), 0);
   return salaryTax + bonusTax;
 });
 
@@ -890,6 +923,27 @@ watch(
   color: #9aa0ad;
 }
 
+.year-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.year-label {
+  font-size: 12px;
+  color: #5a6274;
+  white-space: nowrap;
+}
+
+.year-select {
+  width: 88px;
+}
+
+.year-select :deep(.el-input__wrapper) {
+  padding: 0 7px;
+}
+
 .overview-toggle {
   display: flex;
   align-items: center;
@@ -906,7 +960,9 @@ watch(
 .header-stats {
   display: flex;
   align-items: center;
-  gap: 28px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px 22px;
   margin-left: auto;
 }
 

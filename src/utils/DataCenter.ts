@@ -4,6 +4,7 @@ import { Record } from "@/models/Record";
 import { SingleYearlyData, TotalCategory, SingleCategoryData, YearlyData, TimeLineRecord, CategoryItem } from "@/models/AnalysisData"
 import { CategorySettingNode } from "@/models/CategorySettingNode"
 import { CategoryNodeItem } from '@/models/CategoryNodeItem'
+import { CategoryMetaEntry } from '@/models/CategoryMeta'
 import { PayrollData, SalaryRecord, AnnualBonus, BudgetItem, PayrollSettings, OverviewSettings } from '@/models/Payroll'
 import { DepositBank, DepositData, DepositRecord } from '@/models/Deposit'
 import { BudgetSettings } from '@/models/Budget'
@@ -312,6 +313,39 @@ export async function deleteRecords(ids: Number[]) {
 }
 
 
+export async function fetchCategoryMeta(): Promise<CategoryMetaEntry[]> {
+    try {
+        const response = await window.electron.ipcRenderer.invoke(IpcType.CATEGORY_META_GET);
+        const data = JSON.parse(response) as IpcResponse;
+        if (data.type === "error") {
+            throw new Error(data.error);
+        }
+        return Array.isArray(data.data) ? data.data as CategoryMetaEntry[] : [];
+    }
+    catch (error: unknown) {
+        logError("Fetching category metadata failed:" + error);
+        throw error;
+    }
+}
+
+export async function saveCategoryMetaEntries(entries: CategoryMetaEntry[], replace = false): Promise<void> {
+    try {
+        const response = await window.electron.ipcRenderer.invoke(
+            IpcType.CATEGORY_META_SAVE,
+            JSON.parse(JSON.stringify(entries)),
+            replace
+        );
+        const data = JSON.parse(response) as IpcResponse;
+        if (data.type === "error") {
+            throw new Error(data.error);
+        }
+    }
+    catch (error: unknown) {
+        logError("Saving category metadata failed:" + error);
+        throw error;
+    }
+}
+
 export async function fetchCustomCategory(): Promise<CategoryNodeItem[]> {
     try {
         const response = await window.electron.ipcRenderer.invoke(IpcType.FETCH_CUSTOM_CATEGORY);
@@ -565,7 +599,7 @@ export async function saveOverviewSettings(settings: OverviewSettings): Promise<
     }
 }
 
-export async function importPayroll(payload: { salaries?: SalaryRecord[]; bonuses?: AnnualBonus[]; budgets?: BudgetItem[] }) {
+export async function importPayroll(payload: { salaries?: SalaryRecord[]; bonuses?: AnnualBonus[]; budgets?: BudgetItem[]; preserveDuplicates?: boolean }) {
     try {
         const response = await window.electron.ipcRenderer.invoke(IpcType.IMPORT_PAYROLL, JSON.stringify(payload));
         const data = JSON.parse(response) as IpcResponse;

@@ -735,7 +735,7 @@ export function databaseListen() {
     ipcMain.handle(IpcType.IMPORT_RECORDS, async (event, records) => {
         logInfo("will import records");
         try {
-            const result = batchInsertRecords(JSON.parse(records) as Record[]);
+            const result = await batchInsertRecords(JSON.parse(records) as Record[]);
             logInfo("import records success");
             return handleResult(result);
         }
@@ -1640,61 +1640,69 @@ async function getTimeLineByYears() {
 async function batchInsertRecords(records: Record[]) {
     if (!records || records.length === 0) {
         throw new Error(ErrorType.RECORD_NOT_EXIST);
-    } else {
-        const sql =
-            "INSERT INTO record(amount, type, category, subCategory, remark, date, countInBudget) VALUES (?, ?, ?, ?, ?, ?, ?)";
-        const stmt = db.prepare(sql);
-        records.forEach((record) => {
-            stmt.run([
-                record.amount,
-                record.type,
-                record.category,
-                record.subCategory,
-                record.remark,
-                getDaliyStart(record.date),
-                Number(record.countInBudget) === 0 ? 0 : 1,
-            ]);
+    }
+    const sql =
+        "INSERT INTO record(amount, type, category, subCategory, remark, date, countInBudget) VALUES (?, ?, ?, ?, ?, ?, ?)";
+    const inserted: Record[] = [];
+    await new Promise<void>((resolve, reject) => {
+        db.run("BEGIN IMMEDIATE", (error: Error | null) => (error ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve()));
+    });
+    try {
+        for (const record of records) {
+            const id = await new Promise<number>((resolve, reject) => {
+                db.run(
+                    sql,
+                    [
+                        record.amount,
+                        record.type,
+                        record.category,
+                        record.subCategory,
+                        record.remark,
+                        getDaliyStart(record.date),
+                        Number(record.countInBudget) === 0 ? 0 : 1,
+                    ],
+                    function (err) {
+                        if (err) {
+                            reject(new Error(ErrorType.DATA_BASE_ERROR));
+                        } else {
+                            resolve(this.lastID);
+                        }
+                    }
+                );
+            });
+            inserted.push({ ...record, id });
+        }
+        await new Promise<void>((resolve, reject) => {
+            db.run("COMMIT", (error: Error | null) => (error ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve()));
         });
-        stmt.finalize((err) => {
-            if (err) {
-                throw new Error(ErrorType.DATA_BASE_ERROR);
-            } else {
-                return records;
-            }
+        return inserted;
+    } catch (error) {
+        await new Promise<void>((resolve) => {
+            db.run("ROLLBACK", () => resolve());
         });
+        throw error;
     }
 }
 
 async function batchDeleteRecords(ids: number[]) {
     if (!ids || ids.length === 0) {
         throw new Error(ErrorType.RECORD_NOT_EXIST);
-    } else {
-        ids.forEach(async (id) => {
-            // 查询当前的syncId
-            const currentSyncIdQuery = "SELECT syncId FROM record WHERE id = ?";
-            const currentSyncId = await new Promise((resolve, reject) => {
-                db.get(currentSyncIdQuery, [id], (err, row: any) => {
-                    if (err) {
-                        reject(err);
-                    } else {
-                        resolve(row.syncId);
-                    }
-                });
-            }) as number;
-
-            // 更新记录
-            const newSyncId = currentSyncId + 1;
-            const sql = "UPDATE record SET isDeleted = 1, syncId = ? WHERE id = ?";
-            const stmt = db.prepare(sql);
-            stmt.run([newSyncId, id], (err) => {
-                if (err) {
-                    throw new Error(ErrorType.DATA_BASE_ERROR);
-                }
-            });
-            stmt.finalize();
+    }
+    const chunkSize = 500;
+    for (let index = 0; index < ids.length; index += chunkSize) {
+        const chunk = ids.slice(index, index + chunkSize);
+        const placeholders = chunk.map(() => "?").join(",");
+        await new Promise<void>((resolve, reject) => {
+            db.run(
+                `UPDATE record SET isDeleted = 1, syncId = COALESCE(syncId, 0) + 1 WHERE id IN (${placeholders})`,
+                chunk,
+                (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve())
+            );
         });
     }
+    return ids;
 }
+
 async function fetchAllRecords(): Promise<Record[]> {
     return new Promise((resolve, reject) => {
         db.all("SELECT * FROM record WHERE isDeleted = 0 order by date desc", (err, rows) => {
@@ -1795,7 +1803,7 @@ async function readCustomCategory(): Promise<string> {
 
 // ---------- 存款 ----------
 
-async function fetchDepositData(): Promise<DepositData> {
+export async function fetchDepositData(): Promise<DepositData> {
     const banks = await dbAll(
         "SELECT * FROM deposit_bank WHERE isDeleted = 0 AND TRIM(name) <> '' ORDER BY id ASC",
         []
@@ -1807,15 +1815,20 @@ async function fetchDepositData(): Promise<DepositData> {
     return { banks, deposits };
 }
 
-async function createBank(bank: DepositBank): Promise<number> {
+export async function createBank(bank: DepositBank): Promise<number> {
     const name = String(bank.name || "").trim();
     if (!name) {
         throw new Error("银行名称不能为空");
     }
     const row = await new Promise<number>((resolve, reject) => {
         db.run(
-            "INSERT INTO deposit_bank (name, icon) VALUES (?, ?)",
-            [name, String(bank.icon || "")],
+            "INSERT INTO deposit_bank (name, icon, colorHex, sortOrder) VALUES (?, ?, ?, ?)",
+            [
+                name,
+                String(bank.icon || ""),
+                String(bank.colorHex || ""),
+                bank.sortOrder === undefined ? 0 : Number(bank.sortOrder) || 0,
+            ],
             function (err) {
                 if (err) {
                     reject(new Error(ErrorType.DATA_BASE_ERROR));
@@ -1828,7 +1841,7 @@ async function createBank(bank: DepositBank): Promise<number> {
     return row;
 }
 
-async function updateBank(bank: DepositBank): Promise<number> {
+export async function updateBank(bank: DepositBank): Promise<number> {
     if (!bank.id) {
         throw new Error(ErrorType.RECORD_NOT_EXIST);
     }
@@ -1838,8 +1851,14 @@ async function updateBank(bank: DepositBank): Promise<number> {
     }
     await new Promise<void>((resolve, reject) => {
         db.run(
-            "UPDATE deposit_bank SET name = ?, icon = ?, syncId = syncId + 1 WHERE id = ? AND isDeleted = 0",
-            [name, String(bank.icon || ""), bank.id],
+            "UPDATE deposit_bank SET name = ?, icon = ?, colorHex = COALESCE(?, colorHex), sortOrder = COALESCE(?, sortOrder), syncId = syncId + 1 WHERE id = ? AND isDeleted = 0",
+            [
+                name,
+                String(bank.icon || ""),
+                bank.colorHex === undefined ? null : String(bank.colorHex || ""),
+                bank.sortOrder === undefined ? null : Number(bank.sortOrder) || 0,
+                bank.id,
+            ],
             (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve())
         );
     });
@@ -2030,8 +2049,8 @@ async function createSalary(salary: SalaryRecord): Promise<number> {
     const row = await new Promise<number>((resolve, reject) => {
         db.run(
             `INSERT INTO salary_record
-             (date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, netPay, taxManual)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (date, baseSalary, overtimePay, oneTimeBonus, socialInsurance, tax, taxRate, netPay, taxManual, syncUuid)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 dayStart(salary.date),
                 round2(salary.baseSalary),
@@ -2042,6 +2061,7 @@ async function createSalary(salary: SalaryRecord): Promise<number> {
                 round2(salary.taxRate),
                 round2(salary.netPay),
                 Number(salary.taxManual) === 1 ? 1 : 0,
+                salary.syncUuid || null,
             ],
             function (err) {
                 if (err) {
@@ -2097,14 +2117,15 @@ async function deleteSalary(id: number): Promise<number> {
 async function createBonus(bonus: AnnualBonus): Promise<number> {
     const row = await new Promise<number>((resolve, reject) => {
         db.run(
-            `INSERT INTO annual_bonus (date, bonus, tax, taxRate, netPay)
-             VALUES (?, ?, ?, ?, ?)`,
+            `INSERT INTO annual_bonus (date, bonus, tax, taxRate, netPay, syncUuid)
+             VALUES (?, ?, ?, ?, ?, ?)`,
             [
                 dayStart(bonus.date),
                 round2(bonus.bonus),
                 round2(bonus.tax),
                 round2(bonus.taxRate),
                 round2(bonus.netPay),
+                bonus.syncUuid || null,
             ],
             function (err) {
                 if (err) {
@@ -2306,6 +2327,18 @@ function runDatabase(sql: string, params: any[] = []): Promise<void> {
     });
 }
 
+function normalizeMobileSyncId(value: any): string | undefined {
+    const text = String(value || "").trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) {
+        return undefined;
+    }
+    return text.toUpperCase();
+}
+
+function mobileSyncId(item: any): string | undefined {
+    return normalizeMobileSyncId(item && (item.syncID || item.syncUuid));
+}
+
 /**
  * 按移动端 v1.1 备份协议整库覆盖恢复 record-backup-*.json。
  * 业务表全部替换；银行目录保留；budgetSettings 存在时覆盖，缺失时保留本机配置。
@@ -2328,7 +2361,57 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
     const customBankItems = Array.isArray(payload && payload.customBanks) ? payload.customBanks : [];
     const categoryItems = Array.isArray(payload && payload.categories) ? payload.categories : [];
 
+    const recordRows: Array<{
+        date: number;
+        type: string;
+        category: string;
+        subCategory: string;
+        amount: number;
+        remark: string;
+        countInBudget: number;
+        syncUuid: string;
+    }> = [];
+    const usedRecordIDs = new Set<string>();
+    for (const item of records) {
+        const date = mobileDate(item && item.date);
+        const rawType = item && item.typeRaw ? String(item.typeRaw) : "";
+        const type = rawType === "income" || rawType === "收入" ? "收入"
+            : rawType === "expense" || rawType === "支出" ? "支出" : "";
+        const category = String(item && item.category ? item.category : "");
+        const subCategory = String(item && item.subCategory ? item.subCategory : "");
+        const amount = mobileNumber(item && item.amount);
+        const remark = String(item && item.remark ? item.remark : "");
+        if (!date || !type || !category || !subCategory || !amount) {
+            continue;
+        }
+        const syncUuid = uniqueSyncId(
+            mobileSyncId(item) || stableRecordId({
+                date: new Date(date),
+                amount,
+                typeRaw: type === "收入" ? "income" : "expense",
+                category,
+                subCategory,
+                remark,
+                countInBudget: item && item.countInBudget === false ? false : true,
+            }),
+            usedRecordIDs,
+            "record",
+            recordRows.length
+        );
+        recordRows.push({
+            date,
+            type,
+            category,
+            subCategory,
+            amount,
+            remark,
+            countInBudget: item && item.countInBudget === false ? 0 : 1,
+            syncUuid,
+        });
+    }
+
     const salaryRows: SalaryRecord[] = [];
+    const usedSalaryIDs = new Set<string>();
     for (const item of salaryItems) {
         const date = mobileDate(item && item.date);
         if (!date) {
@@ -2339,6 +2422,17 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
         const oneTimeBonus = mobileNumber(item && item.oneTimeBonus);
         const socialInsurance = mobileNumber(item && item.socialInsurance);
         const tax = mobileNumber(item && item.tax);
+        const taxRate = mobileNumber(item && item.taxRate);
+        const rawSyncID = normalizeMobileSyncId(item && (item.syncID || item.syncUuid));
+        const candidate = rawSyncID || stableSalaryId({
+            date: new Date(date),
+            baseSalary,
+            overtimePay,
+            oneTimeBonus,
+            socialInsurance,
+            tax,
+            taxRate,
+        });
         salaryRows.push({
             id: 0,
             date,
@@ -2347,13 +2441,15 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
             oneTimeBonus,
             socialInsurance,
             tax,
-            taxRate: mobileNumber(item && item.taxRate),
+            taxRate,
             netPay: Math.round((baseSalary + overtimePay + oneTimeBonus - socialInsurance - tax) * 100) / 100,
             taxManual: 1,
+            syncUuid: uniqueSyncId(candidate, usedSalaryIDs, "salary", salaryRows.length),
         });
     }
 
     const bonusRows: AnnualBonus[] = [];
+    const usedBonusIDs = new Set<string>();
     for (const item of bonusItems) {
         const date = mobileDate(item && item.date);
         if (!date) {
@@ -2361,23 +2457,73 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
         }
         const bonus = mobileNumber(item && item.bonus);
         const tax = mobileNumber(item && item.tax);
+        const taxRate = mobileNumber(item && item.taxRate);
+        const syncUuid = uniqueSyncId(
+            mobileSyncId(item) || stableBonusId({
+                date: new Date(date),
+                bonus,
+                tax,
+                taxRate,
+            }),
+            usedBonusIDs,
+            "bonus",
+            bonusRows.length
+        );
         bonusRows.push({
             id: 0,
             date,
             bonus,
             tax,
-            taxRate: mobileNumber(item && item.taxRate),
+            taxRate,
             netPay: Math.round((bonus - tax) * 100) / 100,
+            syncUuid,
         });
     }
 
-    const budgetRows: BudgetItem[] = budgetItems
-        .map((item: any) => ({
-            id: 0,
-            name: String(item && item.name ? item.name : "").trim(),
-            amount: mobileNumber(item && item.amount),
-        }))
-        .filter((item: BudgetItem) => !!item.name);
+    const budgetRows: BudgetItem[] = [];
+    const usedBudgetIDs = new Set<string>();
+    for (const item of budgetItems) {
+        const name = String(item && item.name ? item.name : "").trim();
+        if (!name) {
+            continue;
+        }
+        const amount = mobileNumber(item && item.amount);
+        const syncUuid = uniqueSyncId(
+            mobileSyncId(item) || stableBudgetId(name, amount),
+            usedBudgetIDs,
+            "budget",
+            budgetRows.length
+        );
+        budgetRows.push({ id: 0, name, amount, syncUuid });
+    }
+
+    const customBankRows: Array<{
+        name: string;
+        icon: string;
+        colorHex: string;
+        sortOrder: number;
+        syncUuid: string;
+    }> = [];
+    const usedBankIDs = new Set<string>();
+    for (const item of customBankItems) {
+        const name = String(item && item.name ? item.name : "").trim();
+        if (!name || presetByName(name)) {
+            continue;
+        }
+        const orderValue = Number(item && (item.order !== undefined ? item.order : item.sortOrder));
+        customBankRows.push({
+            name,
+            icon: String(item && item.icon ? item.icon : ""),
+            colorHex: String(item && item.colorHex ? item.colorHex : ""),
+            sortOrder: isNaN(orderValue) ? 0 : orderValue,
+            syncUuid: uniqueSyncId(
+                mobileSyncId(item) || stableBankId(name),
+                usedBankIDs,
+                "bank",
+                customBankRows.length
+            ),
+        });
+    }
 
     await new Promise<void>((resolve, reject) => {
         db.run("BEGIN IMMEDIATE", (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve()));
@@ -2392,44 +2538,40 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
 
         // 移动端 v1.5 的 customBanks 是独立银行目录，即使没有存款引用也要保留。
         // 桌面端内置银行由安装包提供；这里只恢复非内置银行，并复用同名记录。
-        for (const item of customBankItems) {
-            const name = String(item && item.name ? item.name : "").trim();
-            if (!name || presetByName(name)) {
-                continue;
-            }
-            const icon = String(item && item.icon ? item.icon : "");
+        const bankIdByName = new Map<string, number>();
+        for (const bank of customBankRows) {
             const existing = await dbGet(
-                "SELECT id FROM deposit_bank WHERE name = ? ORDER BY isDeleted ASC, id ASC LIMIT 1",
-                [name]
+                "SELECT id FROM deposit_bank WHERE syncUuid = ? OR name = ? ORDER BY isDeleted ASC, id ASC LIMIT 1",
+                [bank.syncUuid, bank.name]
             ) as { id: number } | undefined;
             if (existing) {
                 await runDatabase(
-                    "UPDATE deposit_bank SET icon = ?, isDeleted = 0 WHERE id = ?",
-                    [icon, existing.id]
+                    "UPDATE deposit_bank SET name = ?, icon = ?, colorHex = COALESCE(?, colorHex), sortOrder = COALESCE(?, sortOrder), syncUuid = ?, isDeleted = 0, deletedAt = NULL WHERE id = ?",
+                    [bank.name, bank.icon, bank.colorHex || null, bank.sortOrder, bank.syncUuid, existing.id]
                 );
+                bankIdByName.set(bank.name, Number(existing.id));
             } else {
-                await runDatabase(
-                    "INSERT INTO deposit_bank (name, icon) VALUES (?, ?)",
-                    [name, icon]
-                );
+                const bankId = await new Promise<number>((resolve, reject) => {
+                    db.run(
+                        "INSERT INTO deposit_bank (name, icon, colorHex, sortOrder, syncUuid, isDeleted) VALUES (?, ?, ?, ?, ?, 0)",
+                        [bank.name, bank.icon, bank.colorHex, bank.sortOrder, bank.syncUuid],
+                        function (err) {
+                            if (err) {
+                                reject(new Error(ErrorType.DATA_BASE_ERROR));
+                            } else {
+                                resolve(this.lastID);
+                            }
+                        }
+                    );
+                });
+                bankIdByName.set(bank.name, bankId);
             }
         }
 
-        for (const item of records) {
-            const date = mobileDate(item && item.date);
-            const rawType = item && item.typeRaw ? String(item.typeRaw) : "";
-            const type = rawType === "income" || rawType === "收入" ? "收入"
-                : rawType === "expense" || rawType === "支出" ? "支出" : "";
-            const category = String(item && item.category ? item.category : "");
-            const subCategory = String(item && item.subCategory ? item.subCategory : "");
-            const amount = mobileNumber(item && item.amount);
-            const remark = String(item && item.remark ? item.remark : "");
-            if (!date || !type || !category || !subCategory || !amount) {
-                continue;
-            }
+        for (const row of recordRows) {
             await runDatabase(
-                "INSERT INTO record (date, type, category, subCategory, amount, remark, countInBudget) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [date, type, category, subCategory, amount, remark, item && item.countInBudget === false ? 0 : 1]
+                "INSERT INTO record (date, type, category, subCategory, amount, remark, countInBudget, syncUuid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [row.date, row.type, row.category, row.subCategory, row.amount, row.remark, row.countInBudget, row.syncUuid]
             );
             result.records += 1;
         }
@@ -2438,11 +2580,13 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
             salaries: salaryRows,
             bonuses: bonusRows,
             budgets: budgetRows,
-        });
+            preserveDuplicates: true,
+        }, false);
         result.salaries = payrollResult.insertedSalaries;
         result.bonuses = payrollResult.insertedBonuses;
         result.budgets = payrollResult.insertedBudgets;
 
+        const usedDepositIDs = new Set<string>();
         for (const item of depositItems) {
             const bankName = String(item && item.bankName ? item.bankName : "").trim();
             const startDate = mobileDate(item && item.startDate);
@@ -2457,17 +2601,25 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
             if (preset) {
                 bankKey = `b:${preset.icon}`;
             } else {
-                const existingBank = await dbGet(
-                    "SELECT id FROM deposit_bank WHERE isDeleted = 0 AND name = ?",
-                    [bankName]
-                ) as { id: number } | undefined;
-                if (existingBank) {
-                    bankKey = `c:${existingBank.id}`;
-                } else {
-                    const bankId = await new Promise<number>((resolve, reject) => {
+                let bankId = bankIdByName.get(bankName);
+                if (!bankId) {
+                    const existingBank = await dbGet(
+                        "SELECT id FROM deposit_bank WHERE isDeleted = 0 AND name = ?",
+                        [bankName]
+                    ) as { id: number } | undefined;
+                    bankId = existingBank ? Number(existingBank.id) : 0;
+                }
+                if (!bankId) {
+                    const syncUuid = uniqueSyncId(
+                        stableBankId(bankName),
+                        usedBankIDs,
+                        "bank",
+                        bankIdByName.size
+                    );
+                    bankId = await new Promise<number>((resolve, reject) => {
                         db.run(
-                            "INSERT INTO deposit_bank (name, icon) VALUES (?, ?)",
-                            [bankName, ""],
+                            "INSERT INTO deposit_bank (name, icon, syncUuid, isDeleted) VALUES (?, ?, ?, 0)",
+                            [bankName, "", syncUuid],
                             function (err) {
                                 if (err) {
                                     reject(new Error(ErrorType.DATA_BASE_ERROR));
@@ -2477,13 +2629,30 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
                             }
                         );
                     });
-                    bankKey = `c:${bankId}`;
+                    bankIdByName.set(bankName, bankId);
                 }
+                bankKey = `c:${bankId}`;
             }
+            const interest = mobileNumber(item && item.interest);
+            const order = mobileNumber(item && item.order) + 1;
+            const syncUuid = uniqueSyncId(
+                mobileSyncId(item) || stableDepositId({
+                    bankName,
+                    amount,
+                    startDate: new Date(startDate),
+                    years,
+                    rate,
+                    interest,
+                    order,
+                }),
+                usedDepositIDs,
+                "deposit",
+                result.deposits
+            );
             await runDatabase(
                 `INSERT INTO deposit_record
-                 (bankId, bankKey, startDate, amount, years, rate, interest, sortOrder)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (bankId, bankKey, startDate, amount, years, rate, interest, sortOrder, syncUuid)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     0,
                     bankKey,
@@ -2491,8 +2660,9 @@ export async function importMobileBackupData(payload: any): Promise<MobileBackup
                     amount,
                     years,
                     rate,
-                    mobileNumber(item && item.interest),
-                    mobileNumber(item && item.order) + 1,
+                    interest,
+                    order,
+                    syncUuid,
                 ]
             );
             result.deposits += 1;
@@ -2691,55 +2861,112 @@ async function includePayrollInOverview(): Promise<boolean> {
     }
 }
 
-export async function importPayroll(payload: { salaries?: SalaryRecord[]; bonuses?: AnnualBonus[]; budgets?: BudgetItem[] }) {
-    let insertedSalaries = 0;
-    for (const salary of payload.salaries || []) {
-        const date = dayStart(salary.date);
-        const exists = await dbGet(
-            "SELECT id FROM salary_record WHERE isDeleted = 0 AND date = ? AND baseSalary = ? AND overtimePay = ? AND oneTimeBonus = ? AND socialInsurance = ?",
-            [date, round2(salary.baseSalary), round2(salary.overtimePay), round2(salary.oneTimeBonus), round2(salary.socialInsurance)]
-        );
-        if (!exists) {
-            await createSalary({ ...salary, date, taxManual: 1 });
-            insertedSalaries += 1;
-        }
+export async function importPayroll(
+    payload: { salaries?: SalaryRecord[]; bonuses?: AnnualBonus[]; budgets?: BudgetItem[]; preserveDuplicates?: boolean },
+    useTransaction = true
+) {
+    if (useTransaction) {
+        await new Promise<void>((resolve, reject) => {
+            db.run("BEGIN IMMEDIATE", (error: Error | null) => (error ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve()));
+        });
     }
-
-    let insertedBonuses = 0;
-    for (const bonus of payload.bonuses || []) {
-        const date = dayStart(bonus.date);
-        const exists = await dbGet(
-            "SELECT id FROM annual_bonus WHERE isDeleted = 0 AND date = ? AND bonus = ?",
-            [date, round2(bonus.bonus)]
-        );
-        if (!exists) {
-            await createBonus({ ...bonus, date });
-            insertedBonuses += 1;
-        }
-    }
-
-    let insertedBudgets = 0;
-    for (const budget of payload.budgets || []) {
-        if (!budget.name) {
-            continue;
-        }
-        const exists = await dbGet(
-            "SELECT id FROM budget_item WHERE isDeleted = 0 AND name = ?",
-            [budget.name.trim()]
-        );
-        if (!exists) {
-            await new Promise<void>((resolve, reject) => {
-                db.run(
-                    "INSERT INTO budget_item (name, amount) VALUES (?, ?)",
-                    [budget.name.trim(), round2(budget.amount)],
-                    (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve())
+    try {
+        let insertedSalaries = 0;
+        for (const salary of payload.salaries || []) {
+            const date = dayStart(salary.date);
+            const syncUuid = String(salary.syncUuid || "").trim();
+            let exists: any;
+            if (syncUuid) {
+                exists = await dbGet(
+                    "SELECT id FROM salary_record WHERE isDeleted = 0 AND syncUuid = ?",
+                    [syncUuid]
                 );
-            });
-            insertedBudgets += 1;
+            } else if (!payload.preserveDuplicates) {
+                exists = await dbGet(
+                    "SELECT id FROM salary_record WHERE isDeleted = 0 AND date = ? AND baseSalary = ? AND overtimePay = ? AND oneTimeBonus = ? AND socialInsurance = ?",
+                    [date, round2(salary.baseSalary), round2(salary.overtimePay), round2(salary.oneTimeBonus), round2(salary.socialInsurance)]
+                );
+            }
+            if (!exists) {
+                await createSalary({ ...salary, date, taxManual: 1 });
+                insertedSalaries += 1;
+            }
         }
-    }
 
-    return { insertedSalaries, insertedBonuses, insertedBudgets };
+        let insertedBonuses = 0;
+        for (const bonus of payload.bonuses || []) {
+            const date = dayStart(bonus.date);
+            const syncUuid = String(bonus.syncUuid || "").trim();
+            let exists: any;
+            if (syncUuid) {
+                exists = await dbGet(
+                    "SELECT id FROM annual_bonus WHERE isDeleted = 0 AND syncUuid = ?",
+                    [syncUuid]
+                );
+            } else if (!payload.preserveDuplicates) {
+                exists = await dbGet(
+                    "SELECT id FROM annual_bonus WHERE isDeleted = 0 AND date = ? AND bonus = ?",
+                    [date, round2(bonus.bonus)]
+                );
+            }
+            if (!exists) {
+                await createBonus({ ...bonus, date, syncUuid: syncUuid || undefined });
+                insertedBonuses += 1;
+            }
+        }
+
+        let insertedBudgets = 0;
+        for (const budget of payload.budgets || []) {
+            if (!budget.name) {
+                continue;
+            }
+            const syncUuid = String(budget.syncUuid || "").trim();
+            let exists: any;
+            if (syncUuid) {
+                exists = await dbGet(
+                    "SELECT id FROM budget_item WHERE isDeleted = 0 AND syncUuid = ?",
+                    [syncUuid]
+                );
+            } else if (!payload.preserveDuplicates) {
+                exists = await dbGet(
+                    "SELECT id FROM budget_item WHERE isDeleted = 0 AND name = ?",
+                    [budget.name.trim()]
+                );
+            }
+            if (exists) {
+                await new Promise<void>((resolve, reject) => {
+                    db.run(
+                        "UPDATE budget_item SET amount = ?, syncUuid = COALESCE(syncUuid, ?), syncId = syncId + 1 WHERE id = ?",
+                        [round2(budget.amount), syncUuid || null, exists.id],
+                        (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve())
+                    );
+                });
+            } else {
+                await new Promise<void>((resolve, reject) => {
+                    db.run(
+                        "INSERT INTO budget_item (name, amount, syncUuid) VALUES (?, ?, ?)",
+                        [budget.name.trim(), round2(budget.amount), syncUuid || null],
+                        (err) => (err ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve())
+                    );
+                });
+                insertedBudgets += 1;
+            }
+        }
+
+        if (useTransaction) {
+            await new Promise<void>((resolve, reject) => {
+                db.run("COMMIT", (error: Error | null) => (error ? reject(new Error(ErrorType.DATA_BASE_ERROR)) : resolve()));
+            });
+        }
+        return { insertedSalaries, insertedBonuses, insertedBudgets };
+    } catch (error) {
+        if (useTransaction) {
+            await new Promise<void>((resolve) => {
+                db.run("ROLLBACK", () => resolve());
+            });
+        }
+        throw error;
+    }
 }
 
 function getDaliyStart(date: Date) {

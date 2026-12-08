@@ -28,7 +28,8 @@ import {
     importMobileBackupData,
 } from "@/db/Database";
 import { logError, logInfo } from "./Log";
-import { writeV2Files, SyncV2Payload } from "./SyncV2";
+import { cleanSyncedData, findLegacySalaryDuplicates, resolveLegacySalaryDuplicates, DuplicateAction, SalaryDuplicateGroup, SalaryDuplicateReview } from "./DataQuality";
+import { writeV2Files, SyncV2Payload, getCategoryMetaEntries, saveCategoryMetaEntries, SYNC_TOMBSTONE_FILE } from "./SyncV2";
 import { applyV2ConflictResolutions, mergeV2Payload, mergeV2PayloadWithConflicts, overwriteV2Payload, previewV2Payload, SyncConflict, SyncMergeReport } from "./SyncV2Merge";
 
 const SYNC_SUBDIR = "记账清单";
@@ -39,6 +40,9 @@ const MANIFEST_NAME = "latest.json";
 const SNAPSHOT_KEEP_MANUAL = 2;
 const SNAPSHOT_KEEP_AUTO = 3;
 const LOCAL_BACKUP_KEEP = 5;
+const IMPORT_MARKER = ".import-in-progress";
+const IMPORT_COMPLETED = ".import-completed";
+const IMPORT_BACKUP_KEEP = 3;
 // 数据变更后延迟 1 分钟再自动备份，避免频繁写 iCloud；可用环境变量缩短用于测试
 const AUTO_BACKUP_DELAY_MS = Number(process.env.RECORD_AUTO_BACKUP_DELAY_MS) || 60 * 1000;
 const AUTO_CHECK_INTERVAL_MS = Number(process.env.RECORD_AUTO_CHECK_MS) || 15 * 1000;
@@ -289,8 +293,12 @@ function deviceId(): string {
     return generated;
 }
 
+function tagForDeviceId(id: string): string {
+    return crypto.createHash("sha1").update(String(id || "")).digest("hex").slice(0, 4);
+}
+
 function deviceTag(): string {
-    return crypto.createHash("sha1").update(deviceId()).digest("hex").slice(0, 4);
+    return tagForDeviceId(deviceId());
 }
 
 /** 对外只暴露硬件型号，不读取或写入主机名 */
@@ -828,6 +836,8 @@ async function createSnapshotInternal(force: boolean, mode: SnapshotMode): Promi
         throw new CloudSyncError("没有可用的同步目录，请先在设置中选择 iCloud 云盘目录");
     }
 
+    await cleanSyncedData();
+
     const settings = readSettings();
     const state = await contentState();
     const current = readManifest(folder);
@@ -1045,6 +1055,7 @@ export function importMobileBackup(file: string): Promise<any> {
         }
         const localBackup = await backupLocalBeforeRestore();
         const result = await importMobileBackupData(payload);
+        await cleanSyncedData();
         logInfo("mobile backup restored: " + target);
         notifyCloudSyncCompleted();
         return { ...result, local_backup: localBackup };
@@ -1054,6 +1065,7 @@ export function importMobileBackup(file: string): Promise<any> {
 export interface V2SnapshotItem {
     snapshot: string;
     device_id: string;
+    device_tag: string;
     device_label: string;
     platform: string;
     created_at: string;
@@ -1093,7 +1105,7 @@ export async function listV2Snapshots(includeConflicts = true): Promise<V2Snapsh
     const seen = new Set<string>();
     for (const folder of folders) {
         for (const name of fs.readdirSync(folder)) {
-        if (seen.has(name) || !/^record-(state|backup)-.*\.json$/i.test(name)) {
+        if (seen.has(name) || !/^\.?record-(state|backup)-.*\.json$/i.test(name)) {
             continue;
         }
         const file = path.join(folder, name);
@@ -1107,7 +1119,7 @@ export async function listV2Snapshots(includeConflicts = true): Promise<V2Snapsh
             const mine = String(parsed.deviceID || "") === ownId;
             let hasConflicts = false;
             let conflictCount = 0;
-            if (includeConflicts && !mine && name.indexOf("record-state-") === 0) {
+            if (includeConflicts && !mine && name.replace(/^\./, "").indexOf("record-state-") === 0) {
                 try {
                     const report = await previewV2Payload(parsed);
                     conflictCount = report.conflicts.length;
@@ -1127,6 +1139,7 @@ export async function listV2Snapshots(includeConflicts = true): Promise<V2Snapsh
             result.push({
                 snapshot: name,
                 device_id: String(parsed.deviceID || ""),
+                device_tag: tagForDeviceId(String(parsed.deviceID || "")),
                 device_label: String(parsed.device || parsed.deviceID || "其他设备"),
                 platform: String(parsed.platform || "ios"),
                 created_at: formatDateTime(isNaN(created.getTime()) ? stat.mtime : created),
@@ -1152,7 +1165,7 @@ export async function listV2Snapshots(includeConflicts = true): Promise<V2Snapsh
 
 export async function previewV2Snapshot(snapshot: string): Promise<{ report: SyncMergeReport }> {
     const name = path.basename(String(snapshot || ""));
-    if (!/^record-(state|backup)-.*\.json$/i.test(name)) {
+    if (!/^\.?record-(state|backup)-.*\.json$/i.test(name)) {
         throw new CloudSyncError("不是 v2 同步文件");
     }
     const file = resolveV2File(name);
@@ -1171,9 +1184,9 @@ export async function previewV2Snapshot(snapshot: string): Promise<{ report: Syn
     return { report: await previewV2Payload(remote) };
 }
 
-export async function mergeV2Snapshot(snapshot: string, conflicts: SyncConflict[] = [], choices: { [key: string]: boolean } = {}): Promise<{ report: SyncMergeReport; local_backup: string }> {
+export async function mergeV2Snapshot(snapshot: string, conflicts: SyncConflict[] = [], choices: { [key: string]: boolean } = {}): Promise<{ report: SyncMergeReport; local_backup: string; salary_review: SalaryDuplicateReview }> {
     const name = path.basename(String(snapshot || ""));
-    if (!/^record-(state|backup)-.*\.json$/i.test(name)) {
+    if (!/^\.?record-(state|backup)-.*\.json$/i.test(name)) {
         throw new CloudSyncError("不是 v2 同步文件");
     }
     const file = resolveV2File(name);
@@ -1193,15 +1206,17 @@ export async function mergeV2Snapshot(snapshot: string, conflicts: SyncConflict[
     const report = conflicts.length > 0
         ? await mergeV2PayloadWithConflicts(remote, conflicts, choices)
         : await mergeV2Payload(remote);
+    const salaryReview = await findLegacySalaryDuplicates();
+    await cleanSyncedData();
     logInfo("v2 merge completed: " + name + ", conflicts=" + report.conflicts.length + ", resolved=" + conflicts.length);
     notifyCloudSyncCompleted();
     broadcast({ type: "merge", status: "success", snapshot: name, report });
-    return { report, local_backup: localBackup };
+    return { report, local_backup: localBackup, salary_review: salaryReview };
 }
 
-export async function overwriteV2Snapshot(snapshot: string): Promise<{ report: SyncMergeReport; local_backup: string }> {
+export async function overwriteV2Snapshot(snapshot: string): Promise<{ report: SyncMergeReport; local_backup: string; salary_review: SalaryDuplicateReview }> {
     const name = path.basename(String(snapshot || ""));
-    if (!/^record-(state|backup)-.*\.json$/i.test(name)) {
+    if (!/^\.?record-(state|backup)-.*\.json$/i.test(name)) {
         throw new CloudSyncError("不是 v2 同步文件");
     }
     const file = resolveV2File(name);
@@ -1219,15 +1234,18 @@ export async function overwriteV2Snapshot(snapshot: string): Promise<{ report: S
     }
     const localBackup = await backupLocalBeforeRestore();
     const report = await overwriteV2Payload(remote);
+    const salaryReview = await findLegacySalaryDuplicates();
+    await cleanSyncedData();
     logInfo("v2 overwrite completed: " + name);
     notifyCloudSyncCompleted();
     broadcast({ type: "overwrite", status: "success", snapshot: name, report });
-    return { report, local_backup: localBackup };
+    return { report, local_backup: localBackup, salary_review: salaryReview };
 }
 
 export async function resolveV2Conflicts(conflicts: SyncConflict[], choices: { [key: string]: boolean }): Promise<number> {
     const applied = await applyV2ConflictResolutions(conflicts, choices || {});
     if (applied > 0) {
+        await cleanSyncedData();
         notifyCloudSyncCompleted();
         broadcast({ type: "resolve", status: "success", applied });
     }
@@ -1332,6 +1350,183 @@ async function validateSnapshot(file: string): Promise<number> {
     }
 }
 
+export interface LocalImportRestoreResult {
+    sidecarsSkipped: string[];
+}
+
+export async function restoreLocalImportBackup(folder: string): Promise<LocalImportRestoreResult> {
+    const root = path.resolve(userDataPath, "backups");
+    const sourceFolder = path.resolve(String(folder || ""));
+    if (!sourceFolder.startsWith(`${root}${path.sep}`)) {
+        throw new CloudSyncError("无效的导入备份目录");
+    }
+    const sourceDb = path.join(sourceFolder, "records.db");
+    if (!isFile(sourceDb)) {
+        throw new CloudSyncError("导入前备份不存在，无法恢复");
+    }
+    try {
+        await validateSnapshot(sourceDb);
+    } catch (error) {
+        throw new CloudSyncError("导入前备份校验失败，无法恢复");
+    }
+    const tempFile = `${dbPath}.import-restore`;
+    try {
+        await fsp.copyFile(sourceDb, tempFile);
+    } catch (error) {
+        throw new CloudSyncError("读取导入前备份失败");
+    }
+    await closeDatabase();
+    try {
+        fs.renameSync(tempFile, dbPath);
+        for (const suffix of ["-wal", "-shm", "-journal"]) {
+            try {
+                fs.unlinkSync(`${dbPath}${suffix}`);
+            } catch (error) {
+                // 没有残留文件时忽略
+            }
+        }
+    } finally {
+        await reopenDatabase();
+    }
+
+    const sidecarsSkipped: string[] = [];
+    const files = [
+        ["category-custom.json", customCategoryPath],
+        ["category-sync-meta.json", path.join(userDataPath, "category-sync-meta.json")],
+        ["sync-tombstones-v2.json", SYNC_TOMBSTONE_FILE],
+    ];
+    for (const [name, target] of files) {
+        const source = path.join(sourceFolder, name);
+        try {
+            if (isFile(source)) {
+                if (name.endsWith(".json")) {
+                    try {
+                        JSON.parse(await fsp.readFile(source, "utf8"));
+                    } catch (error) {
+                        logError(`invalid import backup sidecar skipped: ${source}`);
+                        sidecarsSkipped.push(name);
+                        continue;
+                    }
+                }
+                await fsp.copyFile(source, target);
+            } else {
+                await fsp.unlink(target);
+            }
+        } catch (error) {
+            sidecarsSkipped.push(name);
+        }
+    }
+    removeImportMarkers(sourceFolder);
+    cleanupImportBackups();
+    logInfo("local import backup restored: " + sourceFolder);
+    notifyCloudSyncCompleted();
+    return { sidecarsSkipped };
+}
+
+export async function backupLocalBeforeImport(): Promise<string> {
+    const root = path.join(userDataPath, "backups");
+    const stamp = stampText();
+    let folder = path.join(root, `import_before_${stamp}`);
+    let index = 2;
+    while (fs.existsSync(folder)) {
+        folder = path.join(root, `import_before_${stamp}_${index}`);
+        index += 1;
+    }
+    await fsp.mkdir(folder, { recursive: true });
+    await backupDatabase(path.join(folder, "records.db"));
+    const files = [
+        [customCategoryPath, path.join(folder, "category-custom.json")],
+        [path.join(userDataPath, "category-sync-meta.json"), path.join(folder, "category-sync-meta.json")],
+        [SYNC_TOMBSTONE_FILE, path.join(folder, "sync-tombstones-v2.json")],
+    ];
+    for (const [source, target] of files) {
+        if (fs.existsSync(source)) {
+            await fsp.copyFile(source, target);
+        }
+    }
+    fs.writeFileSync(path.join(folder, IMPORT_MARKER), new Date().toISOString(), "utf8");
+    return folder;
+}
+
+function removeImportMarkers(folder: string): void {
+    for (const marker of [IMPORT_MARKER, IMPORT_COMPLETED]) {
+        try {
+            fs.unlinkSync(path.join(folder, marker));
+        } catch (error) {
+            // 没有标记时忽略
+        }
+    }
+}
+
+function cleanupImportBackups(): void {
+    const root = path.resolve(userDataPath, "backups");
+    if (!isDirectory(root)) {
+        return;
+    }
+    let entries: string[] = [];
+    try {
+        entries = fs.readdirSync(root);
+    } catch (error) {
+        return;
+    }
+    const backups = entries
+        .map((name) => path.join(root, name))
+        .filter((folder) => isDirectory(folder) && path.basename(folder).startsWith("import_before_"))
+        .filter((folder) => !fs.existsSync(path.join(folder, IMPORT_MARKER)))
+        .map((folder) => ({ folder, mtime: fs.statSync(folder).mtimeMs }))
+        .sort((left, right) => right.mtime - left.mtime);
+    for (const item of backups.slice(IMPORT_BACKUP_KEEP)) {
+        try {
+            fs.rmSync(item.folder, { recursive: true, force: true });
+        } catch (error) {
+            // 清理失败不阻塞导入/恢复
+        }
+    }
+}
+
+export function pendingLocalImportBackup(): string {
+    const root = path.resolve(userDataPath, "backups");
+    if (!isDirectory(root)) {
+        return "";
+    }
+    let entries: string[] = [];
+    try {
+        entries = fs.readdirSync(root);
+    } catch (error) {
+        return "";
+    }
+    const pending = entries
+        .map((name) => path.join(root, name))
+        .filter((folder) => isDirectory(folder) && fs.existsSync(path.join(folder, IMPORT_MARKER)))
+        .filter((folder) => !fs.existsSync(path.join(folder, IMPORT_COMPLETED)))
+        .map((folder) => ({ folder, mtime: fs.statSync(folder).mtimeMs }))
+        .sort((left, right) => right.mtime - left.mtime);
+    return pending.length > 0 ? pending[0].folder : "";
+}
+
+export function finishLocalImportBackup(folder: string): void {
+    const root = path.resolve(userDataPath, "backups");
+    const sourceFolder = path.resolve(String(folder || ""));
+    if (!sourceFolder.startsWith(`${root}${path.sep}`)) {
+        throw new CloudSyncError("无效的导入备份目录");
+    }
+    // 先写 completed 再删 running 标记；running 删除失败时保留 completed，
+    // 让 pending 忽略这份已完成的导入，而不是误判为未完成。
+    const completed = path.join(sourceFolder, IMPORT_COMPLETED);
+    fs.writeFileSync(completed, new Date().toISOString(), "utf8");
+    try {
+        fs.unlinkSync(path.join(sourceFolder, IMPORT_MARKER));
+        try {
+            fs.unlinkSync(completed);
+        } catch (error) {
+            // completed 清理失败时保留；pending 会忽略它。
+        }
+    } catch (error) {
+        // running 删除失败时保留 completed 作为完成标记。
+    }
+    cleanupImportBackups();
+}
+
 async function backupLocalBeforeRestore(): Promise<string> {
     const folder = path.join(userDataPath, "backups");
     await fsp.mkdir(folder, { recursive: true });
@@ -1424,6 +1619,8 @@ async function restoreSnapshotInternal(snapshot: string, auto = false): Promise<
     } finally {
         await reopenDatabase();
     }
+
+    await cleanSyncedData();
 
     let categoryRestored = false;
     if (hasCategory) {
@@ -1739,6 +1936,83 @@ export function cloudSyncListeners() {
     ipcMain.handle(IpcType.CLOUD_SYNC_RESOLVE_V2, async (event, conflicts, choices) => {
         try {
             return ok(await resolveV2Conflicts(conflicts, choices || {}));
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_SALARY_REVIEW, async () => {
+        try {
+            return ok(await findLegacySalaryDuplicates());
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CATEGORY_META_GET, async () => {
+        try {
+            return ok(getCategoryMetaEntries());
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CATEGORY_META_SAVE, async (event, entries, replace) => {
+        try {
+            const list = Array.isArray(entries) ? entries : [];
+            saveCategoryMetaEntries(list, replace === true);
+            return ok(true);
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_RESTORE_IMPORT_BACKUP, async (event, folder) => {
+        try {
+            await restoreLocalImportBackup(String(folder || ""));
+            return ok(true);
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_PENDING_IMPORT_BACKUP, async () => {
+        try {
+            return ok(pendingLocalImportBackup());
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_FINISH_IMPORT_BACKUP, async (event, folder) => {
+        try {
+            finishLocalImportBackup(String(folder || ""));
+            return ok(true);
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_LOCAL_BACKUP, async () => {
+        try {
+            return ok(await backupLocalBeforeImport());
+        } catch (error) {
+            return fail(error);
+        }
+    });
+
+    ipcMain.handle(IpcType.CLOUD_SYNC_RESOLVE_SALARY_REVIEW, async (event, groups, action) => {
+        try {
+            const list = Array.isArray(groups) ? groups as SalaryDuplicateGroup[] : [];
+            const resolvedAction: DuplicateAction | Record<string, DuplicateAction> =
+                action && typeof action === "object" && !Array.isArray(action)
+                    ? action as Record<string, DuplicateAction>
+                    : action === "remove" ? "remove" : action === "merge" ? "merge" : "keep";
+            const result = await resolveLegacySalaryDuplicates(list, resolvedAction);
+            if (result.changed > 0) {
+                notifyCloudSyncCompleted();
+            }
+            return ok(result);
         } catch (error) {
             return fail(error);
         }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Record 桌面端数据表结构</title>
+<title>Record 桌面端数据与同步测试</title>
 <style>
   :root {
     --bg:#0f1419; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e;
@@ -81,6 +81,13 @@
   .kv > div:nth-child(odd) { background:#1c2128; color:var(--muted); }
   .kv > div:nth-last-child(-n+2) { border-bottom:none; }
   .small { font-size:12px; }
+  .ok { color:var(--green); font-weight:600; }
+  .status { display:inline-block; margin-top:8px; padding:1px 7px; border-radius:999px; font-size:10.5px; font-weight:700; letter-spacing:.2px; }
+  .status.auto { color:#7ee787; background:rgba(46,160,67,.14); border:1px solid #2ea043; }
+  .status.build { color:#d2a8ff; background:rgba(163,113,247,.14); border:1px solid #a371f7; }
+  .status.manual { color:#e3b341; background:rgba(227,179,65,.12); border:1px solid #9e6a03; }
+  .issue-card .rel-title { margin-bottom:6px; }
+  .issue-card .rel-body { line-height:1.65; }
   @media (max-width:640px) {
     body { padding:18px 12px 60px; }
     .kv { grid-template-columns:1fr; }
@@ -91,8 +98,8 @@
 </head>
 <body>
 <div class="wrap">
-<h1>Record 桌面端数据表结构</h1>
-<p class="sub">SQLite 主库 · v2 同步元数据 · 分类/墓碑/Base 辅助文件 · 以当前工程代码为准</p>
+<h1>Record 桌面端数据与同步测试</h1>
+<p class="sub">SQLite 主库 · v2 同步元数据 · 分类/墓碑/Base 辅助文件 · 问题复盘与 Jest 测试</p>
 
 <div class="tabs">
   <button type="button" class="active" onclick="show(0)">① 存储总览</button>
@@ -100,6 +107,7 @@
   <button type="button" onclick="show(2)">③ 索引与触发器</button>
   <button type="button" onclick="show(3)">④ 同步与辅助文件</button>
   <button type="button" onclick="show(4)">⑤ 数据约定</button>
+  <button type="button" onclick="show(5)">⑥ 问题与测试</button>
 </div>
 
 <div class="panel active" id="p0">
@@ -405,6 +413,208 @@
       <tr><td><b>v2 合并</b></td><td>以 <code>Base + Local + Remote</code> 做字段级合并；没有 Base 时，一边为空、一边有值不视为冲突。</td></tr>
     </table>
   </div>
+</div>
+<div class="panel" id="p5">
+  <h2>问题复盘与桌面测试</h2>
+  <p class="sub">按业务重要性排序、按业务逻辑分组；当前 43 个 Jest 用例全部自动化，不包含移动端 / iOS 恢复任务。</p>
+
+  <div class="stat-row">
+    <div class="stat"><b>43</b><span>Jest 用例</span></div>
+    <div class="stat"><b>5</b><span>业务分组</span></div>
+    <div class="stat"><b>1</b><span>测试套件</span></div>
+    <div class="stat"><b>0</b><span>移动端用例</span></div>
+  </div>
+
+  <div class="card">
+    <h3>运行测试</h3>
+    <pre><code>npm test
+# 或
+npm run test:unit</code></pre>
+    <p class="muted">Jest · Babel TypeScript 转换 · 临时真实 SQLite；Electron 与日志在测试中 mock。测试仅覆盖当前桌面端同步 / 导入逻辑。</p>
+  </div>
+
+  <div class="tbl-grid">
+    <div class="group-h"><span class="dot-badge" style="background:#f778ba"></span><span>核心操作与恢复</span><span class="group-count">23 项</span></div>
+    <div class="group-desc">账单、薪酬等日常写入，以及云端快照整库恢复。</div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">账单创建 / 查重</div>
+      <div class="rel-body">账单按自然日归一化落库；同一天、同金额、同类型、同分类和备注可被待确认账单查重。</div>
+      <span class="status auto">Jest · 账单写入</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">薪酬导入 / 读取</div>
+      <div class="rel-body">工资、年终奖、预算一次导入后可通过薪酬数据读取，金额和实发字段正确。</div>
+      <span class="status auto">Jest · 薪酬导入</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">薪酬导入事务回滚</div>
+      <div class="rel-body">工资、年终奖、预算导入中途失败时同事务回滚，不会留下部分工资或奖金。</div>
+      <span class="status auto">Jest · 失败注入</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">云端快照恢复</div>
+      <div class="rel-body">先备份本机数据库，再用快照整库覆盖；分类 sidecar 同步恢复，恢复后账单和分类均为云端版本。</div>
+      <span class="status auto">Jest · 恢复 + sidecar</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">导入 IPC 返回 ID</div>
+      <div class="rel-body">主进程等待整批账单插入并返回带 ID 的记录；插入失败会回滚，不再返回空对象或静默成功。</div>
+      <span class="status auto">Jest · IPC / 事务</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">本地导入备份恢复</div>
+      <div class="rel-body">覆盖导入失败后按备份目录恢复 DB、分类文件和墓碑元数据；恢复前校验数据库完整性，损坏 DB/侧车不覆盖当前数据。</div>
+      <span class="status auto">Jest · 完整性 + 侧车校验</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">云快照 / v2 配对</div>
+      <div class="rel-body">使用设备 tag + 时间精确匹配；候选只使用一次，state 与 backup 同秒优先 backup，多候选/跨设备不绑定。</div>
+      <span class="status auto">Jest · 7 个配对场景</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">merge 导入补偿回滚</div>
+      <div class="rel-body">merge 也先创建导入前备份；账单、薪酬或扩展数据任一步失败时恢复到导入前状态，避免部分导入。</div>
+      <span class="status auto">Jest · 3 个流程场景</span>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#2ea043"></span><span>同步身份与关联</span><span class="group-count">2 项</span></div>
+    <div class="group-desc">桌面快照的身份与银行关联必须可重复、可兼容。</div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">bankSyncID 严格关联</div>
+      <div class="rel-body">新快照存款携带 <code>bankSyncID</code>，按银行 <code>syncUuid</code> 精确关联；未携带 ID 的旧快照按名称 fallback，避免误连不同银行。</div>
+      <span class="status auto">Jest · 精确 ID + 名称 fallback</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">重复银行合并重映射</div>
+      <div class="rel-body">合并重复银行时，关联存款会从被删除银行重映射到保留银行，避免存款指向已删除记录。</div>
+      <span class="status auto">Jest · 银行 + 存款</span>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#e3b341"></span><span>重复审核</span><span class="group-count">8 项</span></div>
+    <div class="group-desc">重复分组、合并 / 保留动作和墓碑传播必须符合业务预期。</div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">逐组 action map</div>
+      <div class="rel-body">逐组选择“合并”不再被 IPC 压成 <code>"keep"</code>；merge / keep 会按组执行。</div>
+      <span class="status auto">Jest · action map</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">预算判重口径</div>
+      <div class="rel-body">预算按名称 + 金额判重；同名不同金额不会被误合并。</div>
+      <span class="status auto">Jest · 预算分组</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">工资税额变化</div>
+      <div class="rel-body">工资判重忽略税额 / 税率；只有税额变化仍识别为同一组。</div>
+      <span class="status auto">Jest · 工资分组</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">账单自然日判重</div>
+      <div class="rel-body">同一天不同时刻的同内容账单归为一组，不按精确秒数拆开。</div>
+      <span class="status auto">Jest · 账单分组</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">墓碑传播 / 保留</div>
+      <div class="rel-body">合并后导出 payload 带删除墓碑；选择保留不写墓碑，两条记录继续共存。</div>
+      <span class="status auto">Jest · merge / keep</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">三条以上重复</div>
+      <div class="rel-body">同一组三条以上时只保留最新一条，其余全部标记删除并生成墓碑。</div>
+      <span class="status auto">Jest · 3+ 重复</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">存款判重</div>
+      <div class="rel-body">存款按银行、金额、起存日、年限、利率和利息共同判重，同组只保留一条。</div>
+      <span class="status auto">Jest · 存款分组</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">混合保留 / 合并</div>
+      <div class="rel-body">同一次应用里不同组可分别选择保留或合并，互不影响。</div>
+      <span class="status auto">Jest · 多组 action map</span>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#1f6feb"></span><span>Excel 导入与备份</span><span class="group-count">7 项</span></div>
+    <div class="group-desc">导入要可预期，覆盖失败要有恢复点。</div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">合并导入去重</div>
+      <div class="rel-body">覆盖导入保留文件内重复；合并导入按内容去重，同一份 Excel 不会重复产生工资 / 年终奖。</div>
+      <span class="status auto">Jest · Excel 工资</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">Excel 年终奖去重</div>
+      <div class="rel-body">年终奖与工资使用同一套合并去重 / 覆盖保留策略。</div>
+      <span class="status auto">Jest · Excel 年终奖</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">覆盖导入自动备份</div>
+      <div class="rel-body">覆盖前备份 DB、<code>category-custom.json</code>、<code>category-sync-meta.json</code> 和同步墓碑；备份失败即中止。</div>
+      <span class="status auto">Jest · 备份文件</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">备份失败中止</div>
+      <div class="rel-body">备份目录无法创建时抛错，导入流程不继续执行，避免无备份覆盖。</div>
+      <span class="status auto">Jest · 失败路径</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">分类表缺失保留</div>
+      <div class="rel-body">覆盖导入没有「分类」工作表时保留本地分类；有分类表时才清空并按文件重建。</div>
+      <span class="status auto">Jest · 分类表存在性</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">到期日月末夹取</div>
+      <div class="rel-body">存款到期日按目标月份最后一天夹取，闰日、1 月 31 日加月不会溢出到下个月。</div>
+      <span class="status auto">Jest · 月末 / 闰日</span>
+    </div>
+
+    <div class="group-h"><span class="dot-badge" style="background:#a371f7"></span><span>分类与银行</span><span class="group-count">3 项</span></div>
+    <div class="group-desc">元数据和资产字段需要真正落库，而不是只停留在 Excel 列。</div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">分类元数据回写</div>
+      <div class="rel-body">图标、颜色、排序、归档、系统分类写入 <code>category-sync-meta.json</code>，支持 replace 与读取。</div>
+      <span class="status auto">Jest · 分类元数据</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">分类元数据 replace</div>
+      <div class="rel-body">覆盖模式会清空旧分类元数据，只保留本次导入的图标、颜色、排序和归档状态。</div>
+      <span class="status auto">Jest · replace</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">银行颜色 / 排序 CRUD</div>
+      <div class="rel-body">银行颜色和排序可创建、更新、读取；更新时未传字段保留旧值。</div>
+      <span class="status auto">Jest · 银行 CRUD</span>
+    </div>
+
+
+  </div>
+
+  <div class="note safe"><b>测试结果</b>：Test Suites 4 passed · Tests 43 passed。测试文件为 <code>tests/desktop-sync.test.ts</code>、<code>tests/excel-manager.test.ts</code>、<code>tests/cloud-version-merge.test.ts</code>、<code>tests/excel-import-runner.test.ts</code>；移动端 / iOS 相关测试任务不在本项目范围内。</div>
 </div>
 </div>
 

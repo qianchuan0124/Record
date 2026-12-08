@@ -114,10 +114,10 @@
                 <el-tag v-else-if="row.kind === 'mobile'" size="small" class="mode-tag" type="warning">
                   {{ L10n.mobile_backup_tag }}
                 </el-tag>
-                <el-tag v-else-if="row.kind === 'v2'" size="small" class="mode-tag" type="success">
+                <el-tag v-if="row.kind === 'v2' || row.v2Snapshot" size="small" class="mode-tag" type="success">
                   {{ L10n.v2_backup_tag }}
                 </el-tag>
-                <el-tag v-if="row.kind === 'v2' && row.has_conflicts" size="small" class="mode-tag" type="danger">
+                <el-tag v-if="(row.kind === 'v2' || row.v2Snapshot) && row.has_conflicts" size="small" class="mode-tag" type="danger">
                   {{ L10n.v2_has_conflict }}
                 </el-tag>
               </div>
@@ -226,6 +226,7 @@ import { IpcType } from "@/models/IpcResponse";
 import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
 import { updateCurrentCategory } from "@/configs/CategoryParser";
 import { logError, logInfo } from "@/utils/DataCenter";
+import { mergeCloudV2Versions } from "@/utils/CloudVersionMerge";
 import {
   CloudSnapshot,
   CloudSyncStatus,
@@ -255,12 +256,15 @@ interface SyncVersion {
   created_at: string;
   created_ts: number;
   device_label: string;
+  deviceKey?: string;
+  isMine?: boolean;
   record_count: number;
   size: number;
   downloaded: boolean;
   is_latest: boolean;
   snapshot: string;
   file?: string;
+  v2Snapshot?: string;
   has_conflicts?: boolean;
   conflict_count?: number;
 }
@@ -305,7 +309,7 @@ const actionText = computed(() => {
 
 const actionTip = computed(() => {
   if (selectedVersion.value && selectedVersion.value.kind === "cloud") {
-    return L10n.sync_to_local_tip;
+    return selectedVersion.value.v2Snapshot ? L10n.sync_to_v2_tip : L10n.sync_to_local_tip;
   }
   if (selectedVersion.value && selectedVersion.value.kind === "mobile") {
     return L10n.import_mobile_tip;
@@ -321,7 +325,7 @@ const canSync = computed(() => {
   if (!version) {
     return false;
   }
-  return version.kind !== "cloud" || version.downloaded;
+  return version.kind !== "cloud" || version.downloaded || !!version.v2Snapshot;
 });
 
 async function refresh() {
@@ -355,6 +359,8 @@ function toVersion(item: CloudSnapshot): SyncVersion {
     created_at: item.created_at,
     created_ts: item.created_ts,
     device_label: item.is_mine ? L10n.this_device : item.device_label,
+    isMine: item.is_mine,
+    deviceKey: item.tag,
     record_count: item.record_count,
     size: item.size,
     downloaded: item.downloaded,
@@ -389,6 +395,8 @@ function toV2Version(item: V2SnapshotItem): SyncVersion {
     created_at: item.created_at,
     created_ts: item.created_ts,
     device_label: item.is_mine ? L10n.this_device : item.device_label,
+    isMine: item.is_mine,
+    deviceKey: item.tag,
     record_count: item.record_count,
     counts: item.counts,
     size: item.size,
@@ -434,11 +442,13 @@ async function openSync() {
       fetchMobileBackups(),
       fetchV2Snapshots(),
     ]);
-    const remote = [
-      ...snapshots.map(toVersion),
-      ...mobileBackups.map(toMobileVersion),
+    const v2 = v2Snapshots
       // 自己的 record-state 不需要同步，但自己的历史 record-backup 允许恢复。
-      ...v2Snapshots.filter((item) => !item.is_mine || item.snapshot.indexOf("record-backup-") === 0).map(toV2Version),
+      .filter((item) => !item.is_mine || item.snapshot.replace(/^\./, "").indexOf("record-backup-") === 0)
+      .map(toV2Version);
+    const remote = [
+      ...mergeCloudV2Versions(snapshots.map(toVersion), v2),
+      ...mobileBackups.map(toMobileVersion),
     ].sort((left, right) => right.created_ts - left.created_ts);
     const list = [localVersion(), ...remote];
     versions.value = list;
@@ -474,7 +484,7 @@ async function confirmSync() {
     ElMessage.warning(L10n.select_snapshot);
     return;
   }
-  if (version.kind === "cloud" && !version.downloaded) {
+  if (version.kind === "cloud" && !version.downloaded && !version.v2Snapshot) {
     ElMessage.warning(L10n.not_downloaded);
     return;
   }
@@ -497,10 +507,11 @@ async function confirmSync() {
       ElMessage.success(L10n.mobile_import_success);
       notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
       updateCurrentCategory();
-    } else if (version.kind === "v2") {
+      window.dispatchEvent(new CustomEvent("record-sync-salary-review-reset"));
+    } else if (version.kind === "v2" || version.v2Snapshot) {
       syncVisible.value = false;
       window.dispatchEvent(new CustomEvent("record-sync-restore-v2", {
-        detail: { snapshot: version.snapshot },
+        detail: { snapshot: version.v2Snapshot || version.snapshot },
       }));
     } else {
       const result = await restoreCloudSnapshot(version.snapshot);
@@ -512,6 +523,7 @@ async function confirmSync() {
         // 重新读取自定义分类，内容有变化时会广播 CATEGORY_DATA_UPDATE
         updateCurrentCategory();
       }
+      window.dispatchEvent(new CustomEvent("record-sync-salary-review-reset"));
     }
     await refresh();
   } catch (error) {

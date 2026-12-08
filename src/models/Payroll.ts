@@ -11,6 +11,7 @@ export interface SalaryRecord {
     taxManual?: number;
     isDeleted?: boolean;
     syncId?: number;
+    syncUuid?: string;
 }
 
 export interface AnnualBonus {
@@ -22,6 +23,7 @@ export interface AnnualBonus {
     netPay: number;
     isDeleted?: boolean;
     syncId?: number;
+    syncUuid?: string;
 }
 
 export interface BudgetItem {
@@ -30,6 +32,7 @@ export interface BudgetItem {
     amount: number;
     isDeleted?: boolean;
     syncId?: number;
+    syncUuid?: string;
 }
 
 export interface PayrollData {
