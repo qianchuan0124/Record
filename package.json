@@ -23,6 +23,7 @@
     "postuninstall": "electron-builder install-app-deps",
     "dist:mac": "bash scripts/dist-mac.sh",
     "dist:win": "node scripts/electron-build.js --win",
+    "release:tag": "node scripts/release-tag.js",
     "fix:win-integrity": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fix-win-integrity.ps1",
     "test:unit": "jest --config jest.config.js --runInBand",
     "test:types": "tsc --noEmit -p tsconfig.test.json",
