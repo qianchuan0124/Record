@@ -1,0 +1,151 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: '构建平台'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - mac
+          - win
+      publish_release:
+        description: '是否同时创建/更新 GitHub Release'
+        required: false
+        type: boolean
+        default: false
+      tag:
+        description: 'Release 标签（留空则读取 package.json 版本号并加 v 前缀）'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: '创建为草稿 Release（仅首次创建时生效）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Unit Tests & Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:types
+
+  build-mac:
+    name: Build macOS (arm64 DMG)
+    needs: test
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'mac'
+    # scripts/dist-mac.sh 校验 process.arch === arm64，macos-latest 为 Apple Silicon 运行器
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: npm ci
+      - run: npm run dist:mac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: record-mac-arm64
+          path: dist_electron/release/*
+          if-no-files-found: error
+
+  build-win:
+    name: Build Windows (NSIS)
+    needs: test
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'win'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run dist:win
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: record-win-x64
+          path: |
+            dist_electron/Record-*.exe
+            dist_electron/Record-*.exe.blockmap
+            dist_electron/latest*.yml
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-mac, build-win]
+    if: |
+      always() &&
+      (needs.build-mac.result == 'success' || needs.build-mac.result == 'skipped') &&
+      (needs.build-win.result == 'success' || needs.build-win.result == 'skipped') &&
+      (needs.build-mac.result == 'success' || needs.build-win.result == 'success') &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.publish_release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+            TAG="v${VERSION}"
+          fi
+
+          ls -lh release-assets
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            CREATE_ARGS=(--title "$TAG" --generate-notes)
+            if [ "$INPUT_DRAFT" = "true" ]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            gh release create "$TAG" release-assets/* "${CREATE_ARGS[@]}"
+          fi
