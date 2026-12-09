@@ -157,7 +157,18 @@ function handleTimeUpdate(time: Date[]) {
 
 function handleRemarkUpdate(remark: string) {
   currentFilter.value.keyword = remark;
+  updateDisplayDate();
+  refreshInfos();
   emitFilterChanged();
+}
+
+function updateDisplayDate() {
+  if (currentFilter.value.keyword.trim()) {
+    displayDate.value = L10n.search_all_bills;
+    return;
+  }
+  displayDate.value =
+    formatDateByDot(currentFilter.value.startTime) + " ~ " + formatDateByDot(currentFilter.value.endTime);
 }
 
 async function updateDisplayValues(filter: string) {
@@ -209,8 +220,9 @@ function onMonthChanged(changedMonth: Month) {
 }
 
 function updateTime(startTime: Date, endTime: Date) {
-  displayDate.value =
-    formatDateByDot(startTime) + " ~ " + formatDateByDot(endTime);
+  currentFilter.value.startTime = startTime;
+  currentFilter.value.endTime = endTime;
+  updateDisplayDate();
   const filter: Filter = {
     types: currentFilter.value.types,
     categorys: currentFilter.value.categorys,
@@ -221,8 +233,6 @@ function updateTime(startTime: Date, endTime: Date) {
   };
   updateDisplayValues(JSON.stringify(filter));
   timeFilter.value?.setupSelectedTime([startTime, endTime]);
-  currentFilter.value.startTime = startTime;
-  currentFilter.value.endTime = endTime;
 }
 
 function onRecordChanged(record: Record) {

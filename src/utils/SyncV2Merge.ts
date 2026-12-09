@@ -34,6 +34,7 @@ export interface SyncMergeReport {
     sourceDevice: string;
     sourcePlatform: string;
     insertedRecords: number;
+    insertedRemoteRecordIDs: string[];
     updatedRecords: number;
     deletedRecords: number;
     insertedCategories: number;
@@ -581,6 +582,7 @@ async function mergeRecords(ctx: MergeContext) {
                     [...recordValues, syncID]
                 );
                 ctx.report.insertedRecords += 1;
+                ctx.report.insertedRemoteRecordIDs.push(syncID);
             }
             continue;
         }
@@ -1523,6 +1525,7 @@ async function mergeV2PayloadInternal(remote: SyncV2Payload, replace = false, pr
         sourceDevice: remote.device || String(remote.deviceID),
         sourcePlatform: remote.platform || "ios",
         insertedRecords: 0,
+        insertedRemoteRecordIDs: [],
         updatedRecords: 0,
         deletedRecords: 0,
         insertedCategories: 0,

@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { getDb, stampMissingSyncIdentity } from "@/db/Database";
 import { logInfo } from "./Log";
-import { readPersistedTombstones, writePersistedTombstones } from "./SyncV2";
+import { cleanInvalidCategoryData, readPersistedTombstones, writePersistedTombstones } from "./SyncV2";
 
 const INVALID_TEXT_PATTERN = /[\uFFFD\uFFFE\uFFFF]/;
 
@@ -69,9 +69,15 @@ export async function cleanInvalidRecords(): Promise<{ removed: number; ids: str
     return { removed: invalid.length, ids: syncIds };
 }
 
-/** 同步前 / 后统一清理乱码记录；薪资和业务数据只按 syncUuid 识别。 */
+/** 同步前后及启动时统一清理乱码记录/分类；薪资和业务数据只按 syncUuid 识别。 */
 export async function cleanSyncedData(): Promise<void> {
     await cleanInvalidRecords();
+    try {
+        cleanInvalidCategoryData();
+    } catch (error) {
+        // 分类清理是辅助修复，失败不能阻断同步/启动主流程。
+        logInfo("clean invalid categories failed: " + error);
+    }
 }
 
 export type DuplicateEntity = "record" | "bank" | "deposit" | "salary" | "bonus" | "budget";
@@ -80,6 +86,7 @@ export interface SalaryDuplicateGroup {
     entity: DuplicateEntity;
     ids: number[];
     syncUuids: string[];
+    remoteIds?: number[];
     count: number;
     title: string;
     subtitle: string;
@@ -95,6 +102,7 @@ interface DuplicateRow {
     id: number;
     syncUuid?: string;
     updatedAt?: number;
+    originPlatform?: string;
     [key: string]: any;
 }
 
@@ -222,8 +230,9 @@ function compareDuplicateRows(left: DuplicateRow, right: DuplicateRow): number {
 }
 
 /** 查找所有实体的同内容、不同 syncUuid 组；分类由名称唯一，不参与。 */
-export async function findLegacySalaryDuplicates(): Promise<SalaryDuplicateReview> {
+export async function findLegacySalaryDuplicates(remoteSyncIDs: string[] = []): Promise<SalaryDuplicateReview> {
     await stampMissingSyncIdentity();
+    const remoteSet = new Set(remoteSyncIDs.map((id) => String(id || "").toUpperCase()).filter(Boolean));
     const groups: SalaryDuplicateGroup[] = [];
     for (const config of DUPLICATE_CONFIGS) {
         const rows = await queryRows(config);
@@ -261,6 +270,9 @@ export async function findLegacySalaryDuplicates(): Promise<SalaryDuplicateRevie
                                 : config.table === "annual_bonus" ? "bonus" : "budget",
                 ids: bucket.map((row) => Number(row.id)),
                 syncUuids: bucket.map((row) => String(row.syncUuid || "").toUpperCase()).filter(Boolean),
+                remoteIds: bucket
+                    .filter((row) => remoteSet.has(String(row.syncUuid || "").toUpperCase()))
+                    .map((row) => Number(row.id)),
                 count: bucket.length,
                 title: config.title(first),
                 subtitle: config.subtitle(first),
@@ -303,6 +315,11 @@ async function withTransaction<T>(action: () => Promise<T>): Promise<T> {
     }
 }
 
+function timeOf(value: any): number {
+    const time = new Date(Number(value) || 0).getTime();
+    return isNaN(time) ? 0 : time;
+}
+
 function entityConfig(entity: DuplicateEntity): DuplicateConfig | undefined {
     return DUPLICATE_CONFIGS.find((config) => {
         if (entity === "record") return config.table === "record";
@@ -321,7 +338,7 @@ async function rowsByIDs(table: string, ids: number[]): Promise<DuplicateRow[]> 
     const placeholders = ids.map(() => "?").join(", ");
     return new Promise<DuplicateRow[]>((resolve, reject) => {
         getDb().all(
-            `SELECT id, syncUuid, updatedAt FROM ${table} WHERE COALESCE(isDeleted, 0) = 0 AND id IN (${placeholders})`,
+            `SELECT * FROM ${table} WHERE COALESCE(isDeleted, 0) = 0 AND id IN (${placeholders})`,
             ids,
             (error: Error | null, data: DuplicateRow[]) => {
                 if (error) {
@@ -332,6 +349,20 @@ async function rowsByIDs(table: string, ids: number[]): Promise<DuplicateRow[]> 
             }
         );
     });
+}
+
+async function mergeRemoteFieldsIntoLocal(table: string, keepId: number, remote: DuplicateRow, now: number): Promise<void> {
+    const skip = new Set(["id", "syncUuid", "syncId", "isDeleted", "deletedAt", "originPlatform", "updatedAt"]);
+    const columns = Object.keys(remote).filter((column) => !skip.has(column));
+    if (columns.length === 0) {
+        return;
+    }
+    const values = columns.map((column) => remote[column]);
+    await runUpdate(
+        `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(", ")},
+         updatedAt = ?, syncId = COALESCE(syncId, 0) + 1 WHERE id = ?`,
+        [...values, Math.max(now, Number(remote.updatedAt) || 0), keepId]
+    );
 }
 
 async function remapDeposits(duplicateIds: number[], keepId: number, now: number): Promise<void> {
@@ -387,31 +418,62 @@ export async function resolveLegacySalaryDuplicates(
                 continue;
             }
             rows.sort(compareDuplicateRows);
-            const keep = rows[0];
-            const duplicateIDs = rows.slice(1).map((row) => Number(row.id));
-            if (group.entity === "bank") {
-                await remapDeposits(duplicateIDs, Number(keep.id), now);
-            }
-            for (const id of duplicateIDs) {
-                await runUpdate(
-                    `UPDATE ${config.table} SET isDeleted = 1, deletedAt = ?, updatedAt = ?, syncId = COALESCE(syncId, 0) + 1 WHERE id = ?`,
-                    [now, now, id]
-                );
-                changed += 1;
+            const remoteIdSet = new Set((group.remoteIds || []).map((id) => Number(id)));
+            const localRows = rows.filter((row) => !remoteIdSet.has(Number(row.id)));
+            const remoteRows = rows.filter((row) => remoteIdSet.has(Number(row.id)));
+            if (localRows.length > 1 && remoteRows.length > 0) {
+                // 本地已有重复时，远端记录只吸收到最新本地行，不能把本地重复收口成一条。
+                const keep = localRows[0];
+                const source = remoteRows.sort(compareDuplicateRows)[0];
+                if (timeOf(source.updatedAt) >= timeOf(keep.updatedAt)) {
+                    await mergeRemoteFieldsIntoLocal(config.table, Number(keep.id), source, now);
+                }
+                const remoteIDs = remoteRows.map((row) => Number(row.id));
+                if (group.entity === "bank") {
+                    await remapDeposits(remoteIDs, Number(keep.id), now);
+                }
+                for (const id of remoteIDs) {
+                    await runUpdate(
+                        `UPDATE ${config.table} SET isDeleted = 1, deletedAt = ?, updatedAt = ?, syncId = COALESCE(syncId, 0) + 1 WHERE id = ?`,
+                        [now, now, id]
+                    );
+                    changed += 1;
+                }
+                for (const row of remoteRows) {
+                    const id = String(row.syncUuid || "").toUpperCase();
+                    if (id) {
+                        if (group.entity === "bank") {
+                            bankTombstoneIDs.push(id);
+                        }
+                    }
+                }
+            } else {
+                const keep = rows[0];
+                const duplicateIDs = rows.slice(1).map((row) => Number(row.id));
+                if (group.entity === "bank") {
+                    await remapDeposits(duplicateIDs, Number(keep.id), now);
+                }
+                for (const id of duplicateIDs) {
+                    await runUpdate(
+                        `UPDATE ${config.table} SET isDeleted = 1, deletedAt = ?, updatedAt = ?, syncId = COALESCE(syncId, 0) + 1 WHERE id = ?`,
+                        [now, now, id]
+                    );
+                    changed += 1;
+                }
+                if (group.entity === "bank") {
+                    for (const row of rows.slice(1)) {
+                        const id = String(row.syncUuid || "").toUpperCase();
+                        if (id) {
+                            bankTombstoneIDs.push(id);
+                        }
+                    }
+                }
             }
             const after = await rowsByIDs(config.table, ids);
             for (const row of after) {
                 const id = String(row.syncUuid || "").toUpperCase();
                 if (id) {
                     reviewedIDs.add(id);
-                }
-            }
-            if (group.entity === "bank") {
-                for (const row of rows.slice(1)) {
-                    const id = String(row.syncUuid || "").toUpperCase();
-                    if (id) {
-                        bankTombstoneIDs.push(id);
-                    }
                 }
             }
         }

@@ -1206,7 +1206,7 @@ export async function mergeV2Snapshot(snapshot: string, conflicts: SyncConflict[
     const report = conflicts.length > 0
         ? await mergeV2PayloadWithConflicts(remote, conflicts, choices)
         : await mergeV2Payload(remote);
-    const salaryReview = await findLegacySalaryDuplicates();
+    const salaryReview = await findLegacySalaryDuplicates(report.insertedRemoteRecordIDs || []);
     await cleanSyncedData();
     logInfo("v2 merge completed: " + name + ", conflicts=" + report.conflicts.length + ", resolved=" + conflicts.length);
     notifyCloudSyncCompleted();
@@ -1234,7 +1234,7 @@ export async function overwriteV2Snapshot(snapshot: string): Promise<{ report: S
     }
     const localBackup = await backupLocalBeforeRestore();
     const report = await overwriteV2Payload(remote);
-    const salaryReview = await findLegacySalaryDuplicates();
+    const salaryReview = await findLegacySalaryDuplicates(report.insertedRemoteRecordIDs || []);
     await cleanSyncedData();
     logInfo("v2 overwrite completed: " + name);
     notifyCloudSyncCompleted();

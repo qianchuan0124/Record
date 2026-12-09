@@ -226,7 +226,7 @@ import { IpcType } from "@/models/IpcResponse";
 import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
 import { updateCurrentCategory } from "@/configs/CategoryParser";
 import { logError, logInfo } from "@/utils/DataCenter";
-import { mergeCloudV2Versions } from "@/utils/CloudVersionMerge";
+import { mergeCloudV2Versions, v2DeviceKey } from "@/utils/CloudVersionMerge";
 import {
   CloudSnapshot,
   CloudSyncStatus,
@@ -396,7 +396,7 @@ function toV2Version(item: V2SnapshotItem): SyncVersion {
     created_ts: item.created_ts,
     device_label: item.is_mine ? L10n.this_device : item.device_label,
     isMine: item.is_mine,
-    deviceKey: item.tag,
+    deviceKey: v2DeviceKey(item),
     record_count: item.record_count,
     counts: item.counts,
     size: item.size,
@@ -434,6 +434,8 @@ async function openSync() {
   syncVisible.value = true;
   syncLoading.value = true;
   versions.value = [];
+  // 同步完成后状态可能还在异步刷新；打开版本列表前重新取一次，避免用旧的本机条数。
+  await refresh();
   const local = localVersion();
   selectedVersion.value = local;
   try {

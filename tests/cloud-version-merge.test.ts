@@ -1,4 +1,4 @@
-import { mergeCloudV2Versions } from "@/utils/CloudVersionMerge";
+import { mergeCloudV2Versions, v2DeviceKey } from "@/utils/CloudVersionMerge";
 
 function version(kind: "cloud" | "v2", id: string, created = 1000, label = "Mac", deviceKey = "tag-a") {
     return {
@@ -21,12 +21,30 @@ function version(kind: "cloud" | "v2", id: string, created = 1000, label = "Mac"
 }
 
 describe("cloud and v2 version pairing", () => {
+    it("uses device_tag for v2 device keys", () => {
+        expect(v2DeviceKey({ device_tag: "7cc5" })).toBe("7cc5");
+        expect(v2DeviceKey({ device_tag: null })).toBe("");
+        expect(v2DeviceKey({})).toBe("");
+    });
+
     it("attaches a unique v2 snapshot to the matching cloud snapshot", () => {
         const cloud = version("cloud", "record_20260101_120000_ab12_manual.db", 1000);
         const v2 = version("v2", "record-backup-20260101-120000-device.json", 1001);
         const merged = mergeCloudV2Versions([cloud], [v2]);
         expect(merged).toHaveLength(1);
         expect(merged[0].v2Snapshot).toBe(v2.snapshot);
+    });
+
+    it("collapses v2 state and backup within five seconds when there is no cloud snapshot", () => {
+        const state = version("v2", ".record-state-device.json", 1001);
+        const backup = version("v2", "record-backup-20260101-120000-device.json", 1005);
+        const merged = mergeCloudV2Versions([], [state, backup]);
+        expect(merged).toHaveLength(1);
+        expect(merged[0].snapshot).toBe(backup.snapshot);
+
+        const farState = version("v2", ".record-state-other.json", 1001);
+        const farBackup = version("v2", "record-backup-20260101-120000-other.json", 1007);
+        expect(mergeCloudV2Versions([], [farState, farBackup])).toHaveLength(2);
     });
 
     it("does not pair two different devices that share the same label", () => {

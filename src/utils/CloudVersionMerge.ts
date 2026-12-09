@@ -1,3 +1,12 @@
+export interface V2DeviceTagLike {
+    device_tag?: string | null;
+}
+
+/** v2 快照的设备标识来自 device_tag，不是云 .db 的 tag。 */
+export function v2DeviceKey(item: V2DeviceTagLike): string {
+    return String(item.device_tag || "");
+}
+
 export interface CloudVersionLike {
     key: string;
     kind: string;
@@ -54,10 +63,55 @@ export function mergeCloudV2Versions<T extends CloudVersionLike>(cloud: T[], v2:
             conflict_count: v2Item.conflict_count,
         });
     }
-    v2.forEach((item, index) => {
-        if (!used.has(index)) {
-            result.push(item);
+    // 没有云 .db 可配对的 v2 行（例如移动端备份）也需要把同设备的
+    // state + backup 合成一行，否则版本列表会出现两份相同数据。
+    // 两个文件落盘可能相差一两秒，按 5 秒窗口归组，而不是要求 created_ts 完全相同。
+    const UNPAIRED_V2_WINDOW_SEC = 5;
+    const remaining = v2
+        .map((item, index) => ({ item, index }))
+        .filter(({ index }) => !used.has(index));
+    const byDevice = new Map<string, Array<{ item: T; index: number }>>();
+    for (const row of remaining) {
+        if (!row.item.deviceKey) {
+            result.push(row.item);
+            continue;
         }
-    });
+        const rows = byDevice.get(row.item.deviceKey);
+        if (rows) {
+            rows.push(row);
+        } else {
+            byDevice.set(row.item.deviceKey, [row]);
+        }
+    }
+    const appendGroup = (group: Array<{ item: T; index: number }>) => {
+        if (group.length === 0) {
+            return;
+        }
+        const backups = group.filter(({ item }) => /^\.?record-backup-/.test(item.snapshot));
+        if (backups.length === 1) {
+            result.push(backups[0].item);
+            return;
+        }
+        if (group.length === 1) {
+            result.push(group[0].item);
+            return;
+        }
+        for (const row of group) {
+            result.push(row.item);
+        }
+    };
+    for (const rows of byDevice.values()) {
+        rows.sort((left, right) => left.item.created_ts - right.item.created_ts || left.index - right.index);
+        let group: Array<{ item: T; index: number }> = [];
+        for (const row of rows) {
+            if (group.length === 0 || row.item.created_ts - group[0].item.created_ts <= UNPAIRED_V2_WINDOW_SEC) {
+                group.push(row);
+            } else {
+                appendGroup(group);
+                group = [row];
+            }
+        }
+        appendGroup(group);
+    }
     return result;
 }

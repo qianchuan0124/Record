@@ -11,7 +11,8 @@
         direction="top"
         class="infinite-list"
         style="overflow: auto"
-        ref="scrollList">
+        ref="scrollList"
+        @scroll="onScroll">
         <li
           v-for="(month, index) in months"
           :key="month.display"
@@ -81,6 +82,7 @@ const isSelected = ref<number>(0);
 const selectedYear = ref<string>(new Date().getFullYear().toString());
 
 const isLoaded = ref(false);
+let scrollFrame: number | null = null;
 
 onMounted(async () => {
   try {
@@ -122,6 +124,41 @@ const load = async () => {
     }
   }
 };
+
+function onScroll() {
+  if (scrollFrame !== null) {
+    return;
+  }
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = null;
+    syncYearWithScroll();
+  });
+}
+
+function cancelScrollFrame() {
+  if (scrollFrame !== null) {
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+  }
+}
+
+function syncYearWithScroll() {
+  const list = scrollList.value;
+  const items = monthList.value;
+  if (!list || items.length === 0) {
+    return;
+  }
+  const listTop = list.getBoundingClientRect().top;
+  const visible = items.find((item) => item.getBoundingClientRect().bottom > listTop + 1);
+  const date = visible ? months.value[items.indexOf(visible)]?.date : null;
+  if (!date) {
+    return;
+  }
+  const year = String(date.getFullYear());
+  if (selectedYear.value !== year) {
+    selectedYear.value = year;
+  }
+}
 
 function scrollTo() {
   if (!monthList.value.length) {
@@ -243,10 +280,12 @@ function disableNotify() {
 
 onDeactivated(() => {
   disableNotify();
+  cancelScrollFrame();
 });
 
 onUnmounted(() => {
   disableNotify();
+  cancelScrollFrame();
 });
 
 defineExpose({

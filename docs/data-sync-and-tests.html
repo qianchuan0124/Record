@@ -86,6 +86,14 @@
   .status.auto { color:#7ee787; background:rgba(46,160,67,.14); border:1px solid #2ea043; }
   .status.build { color:#d2a8ff; background:rgba(163,113,247,.14); border:1px solid #a371f7; }
   .status.manual { color:#e3b341; background:rgba(227,179,65,.12); border:1px solid #9e6a03; }
+  .test-time { display:inline-block; margin:8px 0 0 6px; padding:1px 7px; border-radius:999px; font-size:10.5px;
+    color:#8b949e; background:#1c2128; border:1px solid var(--border); font-family:"SF Mono",Menlo,monospace; }
+  .case-detail { margin-top:9px; padding:8px 10px; border-left:2px solid #30363d; border-radius:0 5px 5px 0;
+    background:#0f1419; color:#c9d1d9; font-size:12.2px; line-height:1.65; }
+  .case-detail p { margin:3px 0; }
+  .case-detail b { color:#e6edf3; font-weight:600; }
+  .case-detail ul { margin:4px 0 0 16px; padding:0; }
+  .case-detail li { margin:2px 0; }
   .issue-card .rel-title { margin-bottom:6px; }
   .issue-card .rel-body { line-height:1.65; }
   @media (max-width:640px) {
@@ -416,13 +424,13 @@
 </div>
 <div class="panel" id="p5">
   <h2>问题复盘与桌面测试</h2>
-  <p class="sub">按业务重要性排序、按业务逻辑分组；当前 43 个 Jest 用例全部自动化，不包含移动端 / iOS 恢复任务。</p>
+  <p class="sub">按业务重要性排序、按业务逻辑分组；当前 52 个 Jest 用例全部自动化，不包含移动端 / iOS 恢复任务。</p>
 
   <div class="stat-row">
-    <div class="stat"><b>43</b><span>Jest 用例</span></div>
+    <div class="stat"><b>52</b><span>Jest 用例</span></div>
     <div class="stat"><b>5</b><span>业务分组</span></div>
-    <div class="stat"><b>1</b><span>测试套件</span></div>
-    <div class="stat"><b>0</b><span>移动端用例</span></div>
+    <div class="stat"><b>5</b><span>测试套件</span></div>
+    <div class="stat"><b>100%</b><span>用例通过率</span></div>
   </div>
 
   <div class="card">
@@ -434,55 +442,172 @@ npm run test:unit</code></pre>
   </div>
 
   <div class="tbl-grid">
-    <div class="group-h"><span class="dot-badge" style="background:#f778ba"></span><span>核心操作与恢复</span><span class="group-count">23 项</span></div>
+    <div class="group-h"><span class="dot-badge" style="background:#f778ba"></span><span>核心操作与恢复</span><span class="group-count">32 项</span></div>
     <div class="group-desc">账单、薪酬等日常写入，以及云端快照整库恢复。</div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">账单创建 / 查重</div>
       <div class="rel-body">账单按自然日归一化落库；同一天、同金额、同类型、同分类和备注可被待确认账单查重。</div>
-      <span class="status auto">Jest · 账单写入</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：用户在 1 月 2 日 09:30 和 18:45 各记一笔相同金额、类型、分类、子分类和备注的支出；前端的自然日归一化、后端查重和读取结果必须一致。</p>
+        <p><b>要解决的问题</b>：新增时可落库并返回真实 ID；同一自然日内的同内容账单能被识别为待确认重复，而不是因为时分秒不同漏判。</p>
+      </div>
+<span class="status auto">Jest · 账单写入</span>
+      <span class="test-time">2026-12-08 19:36</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">关键字全局搜索</div>
+      <div class="rel-body">输入关键字时忽略当前月份时间范围，搜索全部账单并同步更新汇总；清空后恢复当前月份。</div>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：当前停留在 2 月，输入关键字“目标”，实际命中 1 月和 3 月的账单；此时月份筛选仍停留在 2 月。</p>
+        <p><b>要解决的问题</b>：有搜索关键字时忽略当前月时间范围，查全量账单并同步重算收入/支出汇总；清空关键字后恢复当前月份过滤，避免“切月就搜不到”。</p>
+      </div>
+<span class="status auto">Jest · 跨月查询</span>
+      <span class="test-time">2026-12-09</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">远端重复吸收</div>
+      <div class="rel-body">本地已有重复时，移动端重复行合并到最新本地行并删除远端行，本地重复保持多条，不会叠加第三条。</div>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：本地已有 2 条同内容记录（即使 originPlatform 被标成 iOS），移动端又推来 1 条相同记录，形成 3 条同组数据。</p>
+        <p><b>要解决的问题</b>：远端行只吸收到最新本地行并删除远端行，本地 2 条仍保留；既不能把本地重复错误收口成 1 条，也不能叠加成第 3 条。</p>
+      </div>
+<span class="status auto">Jest · 混合来源合并</span>
+      <span class="test-time">2026-12-09</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">薪酬导入 / 读取</div>
       <div class="rel-body">工资、年终奖、预算一次导入后可通过薪酬数据读取，金额和实发字段正确。</div>
-      <span class="status auto">Jest · 薪酬导入</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：一次导入同一月份的工资、年终奖和预算，再从薪酬页读取；金额、实发、税额和预算名称跨表关联。</p>
+        <p><b>要解决的问题</b>：批量导入后读取链路完整，<code>netPay</code>、奖金和预算金额不丢失；避免导入成功但页面读不到或字段错位。</p>
+      </div>
+<span class="status auto">Jest · 薪酬导入</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">薪酬导入事务回滚</div>
       <div class="rel-body">工资、年终奖、预算导入中途失败时同事务回滚，不会留下部分工资或奖金。</div>
-      <span class="status auto">Jest · 失败注入</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：工资已插入后，年终奖插入被数据库触发器强制失败，模拟批量导入中途异常。</p>
+        <p><b>要解决的问题</b>：工资、年终奖、预算在同一事务内回滚，不能留下“工资有了、奖金没了”的半批数据。</p>
+      </div>
+<span class="status auto">Jest · 失败注入</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">云端快照恢复</div>
       <div class="rel-body">先备份本机数据库，再用快照整库覆盖；分类 sidecar 同步恢复，恢复后账单和分类均为云端版本。</div>
-      <span class="status auto">Jest · 恢复 + sidecar</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：本机已有“本地记录/本地分类”，选择云端快照恢复；快照 DB 与 <code>.categories.json</code> sidecar 同时存在。</p>
+        <p><b>要解决的问题</b>：恢复前先备份本机 DB，再整库覆盖并恢复分类 sidecar；返回记录数、分类恢复状态和本地备份路径，确保可回退。</p>
+      </div>
+<span class="status auto">Jest · 恢复 + sidecar</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">导入 IPC 返回 ID</div>
       <div class="rel-body">主进程等待整批账单插入并返回带 ID 的记录；插入失败会回滚，不再返回空对象或静默成功。</div>
-      <span class="status auto">Jest · IPC / 事务</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：渲染进程一次提交 2 条账单到 <code>IMPORT_RECORDS</code>，主进程批量插入后需要把带 ID 的记录回传给前端。</p>
+        <p><b>要解决的问题</b>：等待整批插入完成并返回真实 ID，而不是空对象或静默成功；插入失败时事务回滚，前端不能误以为已保存。</p>
+      </div>
+<span class="status auto">Jest · IPC / 事务</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">本地导入备份恢复</div>
       <div class="rel-body">覆盖导入失败后按备份目录恢复 DB、分类文件和墓碑元数据；恢复前校验数据库完整性，损坏 DB/侧车不覆盖当前数据。</div>
-      <span class="status auto">Jest · 完整性 + 侧车校验</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：覆盖导入失败、备份 DB 损坏、分类 sidecar 损坏、进程中断留下 running 标记、备份数量过多等异常路径。</p>
+        <p><b>要解决的问题</b>：只恢复校验通过的 DB/分类/墓碑；损坏备份不覆盖当前库，损坏 sidecar 跳过，completed 标记优先于遗留 running 标记，并只保留最近 3 份完成备份。</p>
+
+        <ul>
+          <li>失败恢复：DB、分类和墓碑回到导入前。</li>
+          <li>损坏 DB：校验失败，拒绝覆盖当前库。</li>
+          <li>损坏 sidecar：跳过该文件，保留当前分类。</li>
+          <li>中断标记：pending 可恢复，completed 标记优先。</li>
+          <li>保留策略：只留最近 3 份完成备份。</li>
+          <li>路径校验：备份目录越界直接拒绝。</li>
+        </ul>
+      </div>
+<span class="status auto">Jest · 完整性 + 侧车校验</span>
+      <span class="test-time">2026-12-08 19:36</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">分类脏节点清理</div>
+      <div class="rel-body">同步后清理分类树里带乱码替换符的孤儿节点，并同步删除对应 <code>category-sync-meta.json</code> 元数据，避免本机分类数比移动端多 1。</div>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：本机分类树同时存在 <code>公交地铁</code> 和带 <code>U+FFFD</code> 的 <code>公���地铁</code>，导致本机 78 条、移动端 77 条；元数据里也有对应脏 key。</p>
+        <p><b>要解决的问题</b>：同步后和启动时递归删除乱码分类节点及对应 <code>category-sync-meta.json</code> 元数据，避免脏分类继续计数或被同步回来。</p>
+      </div>
+<span class="status auto">Jest · 分类清理</span>
+      <span class="test-time">2026-12-09</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">云快照 / v2 配对</div>
       <div class="rel-body">使用设备 tag + 时间精确匹配；候选只使用一次，state 与 backup 同秒优先 backup，多候选/跨设备不绑定。</div>
-      <span class="status auto">Jest · 7 个配对场景</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：桌面与移动端都有 cloud 快照和 v2 的 state/backup 文件，存在同设备同秒、同 label 不同设备、旧快照缺 device key、多个候选同时匹配等情况。</p>
+        <p><b>要解决的问题</b>：用 <code>device_tag + 时间</code> 精确配对，候选只消费一次；同秒优先 backup，不按设备 label 猜测，多候选/跨设备/单边缺 key 都保持独立。</p>
+
+        <ul>
+          <li><code>device_tag</code> 映射，不能用设备 label 代替 tag。</li>
+          <li>唯一 v2 快照绑定唯一 cloud 快照。</li>
+          <li>没有 cloud 时，同设备的 state + backup 收敛成一行。</li>
+          <li>同 label 的不同设备不能互配。</li>
+          <li>state 与 backup 同秒时优先 backup。</li>
+          <li>一个 v2 候选只能被消费一次。</li>
+          <li>两边都缺 device key 的旧快照不配对。</li>
+          <li>只有一边有 device key 时不做 label fallback。</li>
+          <li>多个候选同时匹配同 label/时间时不猜。</li>
+          <li>无关 cloud 与 v2 行保持分离。</li>
+        </ul>
+      </div>
+<span class="status auto">Jest · 10 个配对场景</span>
+      <span class="test-time">2026-12-08 19:36 · 2 项 2026-12-09 补充</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">merge 导入补偿回滚</div>
       <div class="rel-body">merge 也先创建导入前备份；账单、薪酬或扩展数据任一步失败时恢复到导入前状态，避免部分导入。</div>
-      <span class="status auto">Jest · 3 个流程场景</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：merge 导入先写入一部分账单，后续薪酬或扩展数据步骤失败；另有一轮 merge 成功，以及 replace 导入需要先清空选中工作表。</p>
+        <p><b>要解决的问题</b>：merge 也先创建导入前备份，失败时整体恢复；成功时不能误恢复；replace 在写入前清空选中 sheet，避免旧数据残留。</p>
+      </div>
+<span class="status auto">Jest · 3 个流程场景</span>
+      <span class="test-time">2026-12-08 19:36</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">搜索历史</div>
+      <div class="rel-body">搜索框聚焦时展示最近 10 条关键字；支持点击回填、上下键选择、Enter 提交、单条删除和清空。</div>
+      <div class="case-detail">
+        <p><b>遇到场景</b>：连续搜索多个关键字，重复搜索旧词，历史超过 10 条；用键盘在历史列表中选择，或清空全部记录。</p>
+        <p><b>要解决的问题</b>：历史去重且最新优先、最多保留 10 条；上下键循环导航、Enter 应用选中项；localStorage 损坏或不可用时不影响正常搜索。</p>
+      </div>
+      <span class="status auto">Jest · 3 个场景</span>
+      <span class="test-time">2026-12-09</span>
+    </div>
+
+    <div class="rel-card issue-card">
+      <div class="rel-title">清空本机数据</div>
+      <div class="rel-body">更新反馈弹窗增加清空数据入口；确认后清空本机业务表、分类、分类元数据和同步墓碑，保留云端备份与同步目录设置。</div>
+      <div class="case-detail">
+        <p><b>遇到场景</b>：本机数据异常或需要重新开始时，从更新反馈弹窗主动清空本机账单、薪酬、存款、银行、分类和设置。</p>
+        <p><b>要解决的问题</b>：清空操作需二次确认；事务内删除业务表，随后移除分类文件/元数据/墓碑并通过 IPC 返回结果，避免只清掉一部分数据。</p>
+      </div>
+      <span class="status auto">Jest · IPC 清理</span>
+      <span class="test-time">2026-12-09</span>
     </div>
 
     <div class="group-h"><span class="dot-badge" style="background:#2ea043"></span><span>同步身份与关联</span><span class="group-count">2 项</span></div>
@@ -491,13 +616,23 @@ npm run test:unit</code></pre>
     <div class="rel-card issue-card">
       <div class="rel-title">bankSyncID 严格关联</div>
       <div class="rel-body">新快照存款携带 <code>bankSyncID</code>，按银行 <code>syncUuid</code> 精确关联；未携带 ID 的旧快照按名称 fallback，避免误连不同银行。</div>
-      <span class="status auto">Jest · 精确 ID + 名称 fallback</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：移动端存款的 <code>bankName</code> 与本机银行名不一致，但携带了本机银行的 <code>bankSyncID</code>；旧快照则完全没有该字段。</p>
+        <p><b>要解决的问题</b>：有 <code>bankSyncID</code> 时按银行 <code>syncUuid</code> 精确关联，不能因名称不同连错银行；旧快照才退回按名称 fallback。</p>
+      </div>
+<span class="status auto">Jest · 精确 ID + 名称 fallback</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">重复银行合并重映射</div>
       <div class="rel-body">合并重复银行时，关联存款会从被删除银行重映射到保留银行，避免存款指向已删除记录。</div>
-      <span class="status auto">Jest · 银行 + 存款</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：两家同名重复银行，其中一家关联了存款；合并时保留较新的银行、删除另一家。</p>
+        <p><b>要解决的问题</b>：把被删除银行关联的存款 <code>bankId/bankKey</code> 重映射到保留银行，避免存款指向已删除银行而变成孤儿数据。</p>
+      </div>
+<span class="status auto">Jest · 银行 + 存款</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="group-h"><span class="dot-badge" style="background:#e3b341"></span><span>重复审核</span><span class="group-count">8 项</span></div>
@@ -506,49 +641,89 @@ npm run test:unit</code></pre>
     <div class="rel-card issue-card">
       <div class="rel-title">逐组 action map</div>
       <div class="rel-body">逐组选择“合并”不再被 IPC 压成 <code>"keep"</code>；merge / keep 会按组执行。</div>
-      <span class="status auto">Jest · action map</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：一次重复审核里有多组数据，用户对 A 组选“合并”、B 组选“保留”，IPC 不能再把整批动作压成一个字符串。</p>
+        <p><b>要解决的问题</b>：按 group key 读取 action，逐组执行 merge/keep；避免用户选合并却被当成保留，或整批被统一处理。</p>
+      </div>
+<span class="status auto">Jest · action map</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">预算判重口径</div>
       <div class="rel-body">预算按名称 + 金额判重；同名不同金额不会被误合并。</div>
-      <span class="status auto">Jest · 预算分组</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：存在“预算A/100”两条和“预算A/200”一条；名称相同但金额不同。</p>
+        <p><b>要解决的问题</b>：预算按名称 + 金额（分）判重，只合并 100 的两条，200 保持独立，避免同名不同额度被误合并。</p>
+      </div>
+<span class="status auto">Jest · 预算分组</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">工资税额变化</div>
       <div class="rel-body">工资判重忽略税额 / 税率；只有税额变化仍识别为同一组。</div>
-      <span class="status auto">Jest · 工资分组</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：两条工资的日期、基本工资、加班费、社保等一致，只有税额和实发不同。</p>
+        <p><b>要解决的问题</b>：工资判重忽略税额/税率/实发，仍识别为同一组；避免税额调整后同一条工资被拆成两条。</p>
+      </div>
+<span class="status auto">Jest · 工资分组</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">账单自然日判重</div>
       <div class="rel-body">同一天不同时刻的同内容账单归为一组，不按精确秒数拆开。</div>
-      <span class="status auto">Jest · 账单分组</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：同一天 09:30 和 18:45 各有一笔金额、类型、分类、子分类、备注完全相同的支出。</p>
+        <p><b>要解决的问题</b>：判重键使用自然日而不是精确时间戳，两条归为一组；避免同一天不同时刻被当成两笔不同账单。</p>
+      </div>
+<span class="status auto">Jest · 账单分组</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">墓碑传播 / 保留</div>
       <div class="rel-body">合并后导出 payload 带删除墓碑；选择保留不写墓碑，两条记录继续共存。</div>
-      <span class="status auto">Jest · merge / keep</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：两条同内容预算，用户选择“合并”或“保留”；之后导出 v2 payload 供另一端同步。</p>
+        <p><b>要解决的问题</b>：合并时给被删除的 syncID 写墓碑，旧客户端不会把数据带回来；选择保留时不写墓碑，两条记录继续共存。</p>
+      </div>
+<span class="status auto">Jest · merge / keep</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">三条以上重复</div>
       <div class="rel-body">同一组三条以上时只保留最新一条，其余全部标记删除并生成墓碑。</div>
-      <span class="status auto">Jest · 3+ 重复</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：同一预算组出现 3 条同内容记录，验证不是只处理两条。</p>
+        <p><b>要解决的问题</b>：保留最新一条，其余全部标记删除并生成对应墓碑；<code>changed=2</code>，最终只留 1 条活跃记录。</p>
+      </div>
+<span class="status auto">Jest · 3+ 重复</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">存款判重</div>
       <div class="rel-body">存款按银行、金额、起存日、年限、利率和利息共同判重，同组只保留一条。</div>
-      <span class="status auto">Jest · 存款分组</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：同一银行、金额、起存日、年限、利率和利息的存款有两条，仅排序号不同。</p>
+        <p><b>要解决的问题</b>：按银行和存款业务字段共同判重，忽略展示排序；同组只保留 1 条，列表读取也为 1 条。</p>
+      </div>
+<span class="status auto">Jest · 存款分组</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">混合保留 / 合并</div>
       <div class="rel-body">同一次应用里不同组可分别选择保留或合并，互不影响。</div>
-      <span class="status auto">Jest · 多组 action map</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：两组重复预算同时审核：A 组选合并、B 组选保留，要求两组互不影响。</p>
+        <p><b>要解决的问题</b>：action map 按组执行后，A 组只剩 1 条，B 组仍保留 2 条；避免一组的选择污染另一组。</p>
+      </div>
+<span class="status auto">Jest · 多组 action map</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="group-h"><span class="dot-badge" style="background:#1f6feb"></span><span>Excel 导入与备份</span><span class="group-count">7 项</span></div>
@@ -557,37 +732,67 @@ npm run test:unit</code></pre>
     <div class="rel-card issue-card">
       <div class="rel-title">合并导入去重</div>
       <div class="rel-body">覆盖导入保留文件内重复；合并导入按内容去重，同一份 Excel 不会重复产生工资 / 年终奖。</div>
-      <span class="status auto">Jest · Excel 工资</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：同一份工资数据连续导入两次，分别走合并导入和覆盖导入。</p>
+        <p><b>要解决的问题</b>：合并导入按内容去重，重复导入仍只有 1 条；覆盖导入保留文件内重复，第二次覆盖后累计 3 条，符合两种导入语义。</p>
+      </div>
+<span class="status auto">Jest · Excel 工资</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">Excel 年终奖去重</div>
       <div class="rel-body">年终奖与工资使用同一套合并去重 / 覆盖保留策略。</div>
-      <span class="status auto">Jest · Excel 年终奖</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：同一笔年终奖连续导入两次，分别走 merge 和 replace。</p>
+        <p><b>要解决的问题</b>：年终奖复用工资的同一套策略：merge 去重为 1 条，replace 保留文件内重复并累计为 3 条。</p>
+      </div>
+<span class="status auto">Jest · Excel 年终奖</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">覆盖导入自动备份</div>
       <div class="rel-body">覆盖前备份 DB、<code>category-custom.json</code>、<code>category-sync-meta.json</code> 和同步墓碑；备份失败即中止。</div>
-      <span class="status auto">Jest · 备份文件</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：replace 导入前，本机已有 DB、分类树、分类元数据和同步墓碑；连续创建两次导入前备份。</p>
+        <p><b>要解决的问题</b>：备份目录必须包含 <code>records.db</code>、<code>category-custom.json</code>、<code>category-sync-meta.json</code>、<code>sync-tombstones-v2.json</code>，且每次目录唯一，不能复用旧备份。</p>
+      </div>
+<span class="status auto">Jest · 备份文件</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">备份失败中止</div>
       <div class="rel-body">备份目录无法创建时抛错，导入流程不继续执行，避免无备份覆盖。</div>
-      <span class="status auto">Jest · 失败路径</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：备份根目录被一个普通文件占用，无法创建备份文件夹。</p>
+        <p><b>要解决的问题</b>：备份阶段直接抛错，导入流程不继续执行；避免没有恢复点就覆盖用户数据。</p>
+      </div>
+<span class="status auto">Jest · 失败路径</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">分类表缺失保留</div>
       <div class="rel-body">覆盖导入没有「分类」工作表时保留本地分类；有分类表时才清空并按文件重建。</div>
-      <span class="status auto">Jest · 分类表存在性</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：replace 导入的 Excel 没有“分类”工作表；另一份 Excel 明确带有分类表。</p>
+        <p><b>要解决的问题</b>：没有分类表时保留本地自定义分类；有分类表时才清空并按文件重建，避免误删本地分类。</p>
+      </div>
+<span class="status auto">Jest · 分类表存在性</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">到期日月末夹取</div>
       <div class="rel-body">存款到期日按目标月份最后一天夹取，闰日、1 月 31 日加月不会溢出到下个月。</div>
-      <span class="status auto">Jest · 月末 / 闰日</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：1 月 31 日加 1 个月、闰日加月、目标月份天数不足等边界日期。</p>
+        <p><b>要解决的问题</b>：到期日夹取到目标月份最后一天，不溢出到下个月；保证存款期限展示和实际月份一致。</p>
+      </div>
+<span class="status auto">Jest · 月末 / 闰日</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="group-h"><span class="dot-badge" style="background:#a371f7"></span><span>分类与银行</span><span class="group-count">3 项</span></div>
@@ -596,25 +801,40 @@ npm run test:unit</code></pre>
     <div class="rel-card issue-card">
       <div class="rel-title">分类元数据回写</div>
       <div class="rel-body">图标、颜色、排序、归档、系统分类写入 <code>category-sync-meta.json</code>，支持 replace 与读取。</div>
-      <span class="status auto">Jest · 分类元数据</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：给分类设置图标、颜色、排序、归档和系统分类标记，再通过元数据读取接口取回。</p>
+        <p><b>要解决的问题</b>：所有字段写入 <code>category-sync-meta.json</code> 并可完整 round-trip；避免 UI 设置只改内存、重启后丢失。</p>
+      </div>
+<span class="status auto">Jest · 分类元数据</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">分类元数据 replace</div>
       <div class="rel-body">覆盖模式会清空旧分类元数据，只保留本次导入的图标、颜色、排序和归档状态。</div>
-      <span class="status auto">Jest · replace</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：本机已有旧分类元数据，随后以 replace 模式导入一份全新的分类元数据。</p>
+        <p><b>要解决的问题</b>：replace 会清空旧 key，只保留本次导入项；避免旧分类的图标/颜色/排序残留成幽灵配置。</p>
+      </div>
+<span class="status auto">Jest · replace</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
     <div class="rel-card issue-card">
       <div class="rel-title">银行颜色 / 排序 CRUD</div>
       <div class="rel-body">银行颜色和排序可创建、更新、读取；更新时未传字段保留旧值。</div>
-      <span class="status auto">Jest · 银行 CRUD</span>
+            <div class="case-detail">
+        <p><b>遇到场景</b>：创建带颜色和排序的自定义银行；更新时先只传名称/图标，再显式传颜色和排序。</p>
+        <p><b>要解决的问题</b>：未传字段保留旧值，显式传值才更新；避免编辑银行名称时把颜色和排序重置。</p>
+      </div>
+<span class="status auto">Jest · 银行 CRUD</span>
+      <span class="test-time">2026-12-08 19:36</span>
     </div>
 
 
   </div>
 
-  <div class="note safe"><b>测试结果</b>：Test Suites 4 passed · Tests 43 passed。测试文件为 <code>tests/desktop-sync.test.ts</code>、<code>tests/excel-manager.test.ts</code>、<code>tests/cloud-version-merge.test.ts</code>、<code>tests/excel-import-runner.test.ts</code>；移动端 / iOS 相关测试任务不在本项目范围内。</div>
+  <div class="note safe"><b>测试结果</b>：Test Suites 5 passed · Tests 52 passed。测试文件为 <code>tests/desktop-sync.test.ts</code>、<code>tests/excel-manager.test.ts</code>、<code>tests/cloud-version-merge.test.ts</code>、<code>tests/excel-import-runner.test.ts</code>、<code>tests/search-history.test.ts</code>；移动端 / iOS 相关测试任务不在本项目范围内。</div>
 </div>
 </div>
 

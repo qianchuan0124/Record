@@ -48,6 +48,7 @@ import {
     whenDatabaseReady,
 } from "@/db/Database";
 import {
+    cleanSyncedData,
     findLegacySalaryDuplicates,
     resolveLegacySalaryDuplicates,
 } from "@/utils/DataQuality";
@@ -509,6 +510,59 @@ describe("desktop sync, import and ownership", () => {
         expect(bySyncID.get("CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCC2")?.bankKey).toBe(`c:${bankB}`);
     });
 
+    it("local 2 + remote 1: merge absorbs remote and keeps 2 local rows (even when local originPlatform is ios)", async () => {
+        await runSql("DELETE FROM record");
+        const date = new Date("2026-07-01T00:00:00").getTime();
+        await runSql(
+            "INSERT INTO record (date, type, category, subCategory, amount, remark, syncUuid, originPlatform) VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                date, "支出", "餐饮", "午餐", 25, "相同内容", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", "ios",
+                date, "支出", "餐饮", "午餐", 25, "相同内容", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", "ios",
+            ]
+        );
+        await mergeV2Payload({
+            schemaVersion: 2,
+            deviceID: "jest-mobile",
+            platform: "ios",
+            createdAt: new Date().toISOString(),
+            device: "Jest",
+            hardware: { identifier: "Jest", name: "Jest" },
+            records: [{
+                syncID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+                originPlatform: "ios",
+                date: new Date(date).toISOString(),
+                amount: 25,
+                typeRaw: "expense",
+                category: "餐饮",
+                subCategory: "午餐",
+                remark: "相同内容",
+                countInBudget: true,
+            }],
+            categories: [],
+            customBanks: [],
+            deposits: [],
+            salaries: [],
+            bonuses: [],
+            budgets: [],
+            tombstones: [],
+        } as any);
+        expect(await queryAll("SELECT id FROM record WHERE isDeleted = 0")).toHaveLength(3);
+
+        const review = await findLegacySalaryDuplicates(["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"]);
+        const group = review.groups.find((item) => item.entity === "record");
+        expect(group?.count).toBe(3);
+        expect(group?.remoteIds).toHaveLength(1);
+        await resolveLegacySalaryDuplicates([group!], { [group!.key]: "merge" });
+
+        const rows = await queryAll("SELECT syncUuid FROM record WHERE isDeleted = 0 ORDER BY syncUuid");
+        expect(rows.map((row) => String(row.syncUuid).toUpperCase())).toEqual([
+            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAA1",
+            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAA2",
+        ]);
+    });
+
     it("remaps deposits when merging duplicate banks", async () => {
         await runSql("DELETE FROM deposit_record");
         await runSql("DELETE FROM deposit_bank");
@@ -817,6 +871,87 @@ describe("desktop sync, import and ownership", () => {
             expect.any(Number),
         ]);
         expect(await queryAll("SELECT id FROM record WHERE isDeleted = 0")).toHaveLength(2);
+    });
+
+    it("clears all local data through the IPC entry", async () => {
+        await runSql("DELETE FROM record");
+        await runSql("DELETE FROM salary_record");
+        await runSql("DELETE FROM budget_item");
+        await runSql("DELETE FROM deposit_bank");
+        await runSql("DELETE FROM deposit_record");
+        await runSql(
+            "INSERT INTO record (date, type, category, subCategory, amount, remark) VALUES (?, ?, ?, ?, ?, ?)",
+            [new Date("2026-08-01T00:00:00").getTime(), "支出", "餐饮", "午餐", 18, "待清空"]
+        );
+        fs.writeFileSync(customCategoryPath, JSON.stringify({ category: { custom: [{ label: "待清空分类", value: "待清空分类" }] } }));
+        fs.writeFileSync(path.join(userDataPath, "category-sync-meta.json"), JSON.stringify({ "\u0001待清空分类": { syncID: "CLEAR" } }));
+        fs.writeFileSync(path.join(userDataPath, "sync-tombstones-v2.json"), JSON.stringify([{ type: "record", syncID: "OLD" }]));
+
+        databaseListen();
+        const response = JSON.parse(await mockIpcHandlers.get(IpcType.CLEAR_ALL_DATA)!({}));
+        expect(response.type).toBe("success");
+        expect(await queryAll("SELECT id FROM record")).toHaveLength(0);
+        expect(await queryAll("SELECT id FROM salary_record")).toHaveLength(0);
+        expect(await queryAll("SELECT id FROM budget_item")).toHaveLength(0);
+        expect(await queryAll("SELECT id FROM deposit_bank")).toHaveLength(0);
+        expect(fs.existsSync(customCategoryPath)).toBe(false);
+        expect(fs.existsSync(path.join(userDataPath, "category-sync-meta.json"))).toBe(false);
+        expect(fs.existsSync(path.join(userDataPath, "sync-tombstones-v2.json"))).toBe(false);
+    });
+
+    it("searches keywords across all dates instead of only the selected month", async () => {
+        await runSql("DELETE FROM record");
+        await runSql(
+            "INSERT INTO record (date, type, category, subCategory, amount, remark) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)",
+            [
+                new Date("2026-01-10T00:00:00").getTime(), "收入", "工作", "工资", 10, "目标一月",
+                new Date("2026-02-10T00:00:00").getTime(), "收入", "工作", "工资", 20, "普通二月",
+                new Date("2026-03-10T00:00:00").getTime(), "支出", "餐饮", "午餐", 30, "目标三月",
+            ]
+        );
+        databaseListen();
+        const filter = JSON.stringify({
+            types: [],
+            categorys: [],
+            startTime: new Date("2026-02-01T00:00:00").getTime(),
+            endTime: new Date("2026-02-28T23:59:59").getTime(),
+            keyword: "目标",
+        });
+        const records = JSON.parse(await mockIpcHandlers.get(IpcType.FETCH_RECORDS_BY_FILTER)!({}, filter));
+        expect(records.type).toBe("success");
+        expect(records.data.map((item: any) => item.remark).sort()).toEqual(["目标一月", "目标三月"]);
+
+        const summary = JSON.parse(await mockIpcHandlers.get(IpcType.TOTAL_AMOUNT_BY_Filter)!({}, filter));
+        expect(summary.type).toBe("success");
+        expect(summary.data).toEqual({ income: 10, outcome: 30 });
+    });
+
+    it("removes corrupted category nodes so mobile category counts can match", async () => {
+        const metaFile = path.join(userDataPath, "category-sync-meta.json");
+        fs.writeFileSync(customCategoryPath, JSON.stringify({
+            category: {
+                custom: [{
+                    label: "交通",
+                    value: "交通",
+                    children: [
+                        { label: "公交地铁", value: "公交地铁" },
+                        { label: "公\uFFFD地铁", value: "公\uFFFD地铁" },
+                        { label: "公\uFFFD标签", value: "出租车" },
+                        { label: "坏值", value: "坏\uFFFD值" },
+                    ],
+                }],
+            },
+        }));
+        fs.writeFileSync(metaFile, JSON.stringify({
+            "交通\u0001公交地铁": { syncID: "VALID", updatedAt: Date.now() },
+            "交通\u0001公\uFFFD地铁": { syncID: "INVALID", updatedAt: Date.now() },
+        }));
+
+        await cleanSyncedData();
+
+        const categories = JSON.parse(fs.readFileSync(customCategoryPath, "utf8"));
+        expect(categories.category.custom[0].children.map((item: any) => item.label)).toEqual(["公交地铁", "出租车"]);
+        expect(fs.readFileSync(metaFile, "utf8")).not.toContain("INVALID");
     });
 
     it("replaces category metadata when requested", async () => {

@@ -57,12 +57,59 @@
     :class="{ 'is-active': remarkValue.length > 0 }">
     <img class="search-reamrk" src="@/assets/remark_search_icon.svg" />
     <el-input
+      ref="remarkInput"
       v-model="remarkValue"
       @change="onRemarkChanged"
+      @focus="openSearchHistory"
+      @click="openSearchHistory"
+      @blur="onSearchHistoryBlur"
+      @keydown="onSearchKeydown"
       class="button-search"
       :style="{ width: width, height: controlHeight }"
       :placeholder="`${L10n.search_placeholder}`"
       clearable />
+    <transition name="search-history-slide">
+      <div
+        v-if="searchHistoryVisible && searchHistory.length > 0"
+        class="search-history-panel"
+        @mousedown="onHistoryMouseDown">
+        <div class="search-history-header">
+          <span>{{ L10n.recent_searches }}</span>
+          <button
+            class="search-history-clear"
+            type="button"
+            @mousedown.prevent
+            @click.stop="clearAllSearchHistory">
+            {{ L10n.clear_search_history }}
+          </button>
+        </div>
+        <ul ref="searchHistoryList" class="search-history-list">
+          <li
+            v-for="(item, index) in searchHistory"
+            :key="item"
+            class="search-history-item"
+            :class="{ 'is-active': index === activeHistoryIndex }"
+            @mouseenter="activeHistoryIndex = index"
+            @mousedown.prevent
+            @click="applySearchHistory(item)">
+            <svg class="search-history-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6Zm0 1.4a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm-.6 1.4v3.2c0 .2.1.4.3.5l2.1 1.2.6-1-1.7-1V5.4H7.4Z" />
+            </svg>
+            <span class="search-history-keyword" :title="item">{{ item }}</span>
+            <button
+              class="search-history-remove"
+              type="button"
+              :aria-label="`删除搜索记录 ${item}`"
+              @mousedown.prevent
+              @click.stop="removeSearchHistoryItem(item)">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="m4.4 4.4 7.2 7.2M11.6 4.4l-7.2 7.2" />
+              </svg>
+            </button>
+          </li>
+        </ul>
+      </div>
+    </transition>
   </div>
   <div
     v-else-if="buttonType === 'time'"
@@ -94,10 +141,18 @@ import {
   onMounted,
   onUnmounted,
   onDeactivated,
+  nextTick,
 } from "vue";
 import L10n from "@/configs/L10n.json";
 import { getCategories, accountTypes } from "@/configs/CategoryParser";
 import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
+import {
+  addSearchHistory,
+  clearSearchHistory,
+  loadSearchHistory,
+  moveHistoryIndex,
+  removeSearchHistory,
+} from "@/utils/SearchHistory";
 
 interface DatePickerType {
   focus: () => void;
@@ -105,6 +160,10 @@ interface DatePickerType {
 }
 
 const dateSelect = ref<DatePickerType | null>(null);
+interface InputType {
+  focus: () => void;
+}
+const remarkInput = ref<InputType | null>(null);
 
 interface CategorySelectType {
   // eslint-disable-next-line no-unused-vars
@@ -129,6 +188,12 @@ const selectedTime = ref<[Date, Date]>([
   new Date(2000, 10, 11, 10, 10),
 ]);
 const remarkValue = ref("");
+const searchHistory = ref<string[]>([]);
+const searchHistoryVisible = ref(false);
+const searchHistoryList = ref<HTMLElement | null>(null);
+const activeHistoryIndex = ref(-1);
+let searchHistoryBlurTimer: ReturnType<typeof setTimeout> | null = null;
+let historyScrollbarDragging = false;
 // 分类/类别带有占位默认值，这里单独记录用户是否真正选择过，避免按钮误显示为已筛选
 const categoryTouched = ref(false);
 const typeTouched = ref(false);
@@ -259,7 +324,140 @@ function onTimeChanged() {
 }
 
 function onRemarkChanged() {
+  const keyword = remarkValue.value.trim();
+  if (keyword) {
+    searchHistory.value = addSearchHistory(keyword);
+  }
+  closeSearchHistory();
   emit("update:remark", remarkValue.value);
+}
+
+function openSearchHistory() {
+  if (searchHistoryBlurTimer) {
+    clearTimeout(searchHistoryBlurTimer);
+    searchHistoryBlurTimer = null;
+  }
+  historyScrollbarDragging = false;
+  searchHistory.value = loadSearchHistory();
+  activeHistoryIndex.value = -1;
+  searchHistoryVisible.value = searchHistory.value.length > 0;
+}
+
+function closeSearchHistory() {
+  historyScrollbarDragging = false;
+  searchHistoryVisible.value = false;
+  activeHistoryIndex.value = -1;
+}
+
+function scrollActiveHistoryIntoView() {
+  nextTick(() => {
+    const item = searchHistoryList.value?.children[activeHistoryIndex.value] as HTMLElement | undefined;
+    item?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function onSearchKeydown(event: KeyboardEvent) {
+  // 中文输入法组合期间不把 Enter 当成搜索提交。
+  if (event.isComposing) {
+    return;
+  }
+  if (event.key === "Enter") {
+    if (searchHistoryVisible.value && activeHistoryIndex.value >= 0) {
+      event.preventDefault();
+      const item = searchHistory.value[activeHistoryIndex.value];
+      if (item) {
+        applySearchHistory(item);
+      }
+    } else if (remarkValue.value.trim()) {
+      event.preventDefault();
+      onRemarkChanged();
+    }
+    return;
+  }
+  if (!searchHistoryVisible.value || searchHistory.value.length === 0) {
+    return;
+  }
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    activeHistoryIndex.value = moveHistoryIndex(activeHistoryIndex.value, searchHistory.value.length, 1);
+    scrollActiveHistoryIntoView();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    activeHistoryIndex.value = moveHistoryIndex(activeHistoryIndex.value, searchHistory.value.length, -1);
+    scrollActiveHistoryIntoView();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    closeSearchHistory();
+  }
+}
+
+function onHistoryMouseDown(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  const list = target?.closest(".search-history-list") as HTMLElement | null;
+  if (list) {
+    const rect = list.getBoundingClientRect();
+    const scrollbarZone = Math.max(14, rect.width - list.clientWidth);
+    // 浏览器 overlay scrollbar 没有占用 clientWidth，也按右侧区域识别，
+    // 允许原生拖拽；其他区域阻止默认行为以保持输入框焦点。
+    if (
+      target === list &&
+      list.scrollHeight > list.clientHeight &&
+      event.clientX >= rect.right - scrollbarZone
+    ) {
+      historyScrollbarDragging = true;
+      return;
+    }
+  }
+  event.preventDefault();
+}
+
+function onDocumentMouseDown(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".button-style-search")) {
+    return;
+  }
+  closeSearchHistory();
+}
+
+function onDocumentMouseUp() {
+  historyScrollbarDragging = false;
+}
+
+function onSearchHistoryBlur() {
+  if (historyScrollbarDragging) {
+    return;
+  }
+  if (searchHistoryBlurTimer) {
+    clearTimeout(searchHistoryBlurTimer);
+  }
+  searchHistoryBlurTimer = setTimeout(() => {
+    searchHistoryBlurTimer = null;
+    closeSearchHistory();
+  }, 120);
+}
+
+function applySearchHistory(keyword: string) {
+  remarkValue.value = keyword;
+  searchHistory.value = addSearchHistory(keyword);
+  closeSearchHistory();
+  emit("update:remark", keyword);
+}
+
+function removeSearchHistoryItem(keyword: string) {
+  searchHistory.value = removeSearchHistory(keyword);
+  if (searchHistory.value.length === 0) {
+    closeSearchHistory();
+  } else if (activeHistoryIndex.value >= searchHistory.value.length) {
+    activeHistoryIndex.value = searchHistory.value.length - 1;
+  }
+  remarkInput.value?.focus();
+}
+
+function clearAllSearchHistory() {
+  clearSearchHistory();
+  searchHistory.value = [];
+  closeSearchHistory();
+  remarkInput.value?.focus();
 }
 
 function registerNotify() {
@@ -276,14 +474,29 @@ function disableNotify() {
 
 onMounted(() => {
   registerNotify();
+  searchHistory.value = loadSearchHistory();
+  document.addEventListener("mousedown", onDocumentMouseDown);
+  document.addEventListener("mouseup", onDocumentMouseUp);
 });
 
 onUnmounted(() => {
   disableNotify();
+  document.removeEventListener("mousedown", onDocumentMouseDown);
+  document.removeEventListener("mouseup", onDocumentMouseUp);
+  if (searchHistoryBlurTimer) {
+    clearTimeout(searchHistoryBlurTimer);
+    searchHistoryBlurTimer = null;
+  }
 });
 
 onDeactivated(() => {
   disableNotify();
+  if (searchHistoryBlurTimer) {
+    clearTimeout(searchHistoryBlurTimer);
+    searchHistoryBlurTimer = null;
+  }
+  historyScrollbarDragging = false;
+  closeSearchHistory();
 });
 </script>
 
@@ -344,6 +557,7 @@ onDeactivated(() => {
 }
 
 .button-style-search {
+  position: relative;
   display: flex;
   align-items: center;
   width: v-bind("buttonWidth");
@@ -355,6 +569,126 @@ onDeactivated(() => {
   font-size: 13px;
   font-weight: 500;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+
+.search-history-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: 100%;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #e3e5ea;
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(27, 31, 39, 0.14);
+}
+
+.search-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 6px;
+  color: #8b90a0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.search-history-clear {
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: #6c5dd3;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.search-history-clear:hover {
+  color: #4f43b8;
+}
+
+.search-history-list {
+  max-height: 280px;
+  margin: 0;
+  padding: 2px 4px 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.search-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 7px;
+  color: #1b1f27;
+  cursor: pointer;
+}
+
+.search-history-item:hover,
+.search-history-item.is-active {
+  background: #f3f0fd;
+}
+
+.search-history-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: #9da2b2;
+}
+
+.search-history-keyword {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-history-remove {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.search-history-remove svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: #8b90a0;
+  stroke-linecap: round;
+  stroke-width: 1.2;
+}
+
+.search-history-item:hover .search-history-remove {
+  opacity: 1;
+}
+
+.search-history-remove:hover {
+  background: #e8e4fb;
+}
+
+.search-history-slide-enter-active,
+.search-history-slide-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.search-history-slide-enter-from,
+.search-history-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .button-style:hover,

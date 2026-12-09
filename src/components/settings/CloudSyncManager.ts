@@ -89,6 +89,7 @@ export interface SyncMergeReport {
   sourceDevice: string;
   sourcePlatform: string;
   insertedRecords: number;
+  insertedRemoteRecordIDs?: string[];
   updatedRecords: number;
   deletedRecords: number;
   insertedCategories: number;
@@ -110,6 +111,7 @@ export interface SalaryDuplicateGroup {
   entity: DuplicateEntity;
   ids: number[];
   syncUuids: string[];
+  remoteIds?: number[];
   count: number;
   title: string;
   subtitle: string;

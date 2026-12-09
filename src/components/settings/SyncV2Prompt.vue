@@ -175,6 +175,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus";
 import L10n from "@/configs/L10n.json";
 import { IpcType } from "@/models/IpcResponse";
+import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
 import {
   fetchCloudSyncStatus,
   fetchSalaryReview,
@@ -826,6 +827,7 @@ async function applySalaryReview() {
     salaryReviewVisible.value = false;
     salaryReview.value = null;
     salaryReviewActions.value = {};
+    notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
     ElMessage.success(L10n.sync_salary_review_done);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : L10n.sync_v2_failed);

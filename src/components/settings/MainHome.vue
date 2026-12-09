@@ -60,7 +60,7 @@
         height="300">
         <div class="top-updater">
           <div class="left-info">
-            <img src="@/assets/logo.svg" />
+            <img src="@/assets/app_icon.png" alt="" />
             <div>
               <div class="title-info">{{ L10n.record_list }}</div>
               <div class="version-info">v{{ currentVersion }}</div>
@@ -94,9 +94,18 @@
           <div class="feed-back">
             <span>{{ L10n.suggest_tips }}</span>
             <span>{{ L10n.bug_tips }}</span>
-            <el-button type="primary" class="back-button" @click="copyMailInfo">
-              {{ L10n.feed_back_questions }}
-            </el-button>
+            <div class="feedback-actions">
+              <el-button type="primary" class="back-button" @click="copyMailInfo">
+                {{ L10n.feed_back_questions }}
+              </el-button>
+              <el-button
+                type="danger"
+                plain
+                :loading="clearingData"
+                @click="clearAllData">
+                {{ L10n.clear_all_data }}
+              </el-button>
+            </div>
           </div>
         </div>
         <el-dialog v-model="innerInfoVisible">
@@ -135,13 +144,17 @@ import CloudSync from "./CloudSync.vue";
 import MobileDownload from "./MobileDownload.vue";
 import L10n from "@/configs/L10n.json";
 import packageInfo from "@/../package.json";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { IpcType } from "@/models/IpcResponse";
 import { logInfo } from "@/utils/DataCenter";
 import { info } from "@/configs/Info";
+import { updateCurrentCategory } from "@/configs/CategoryParser";
+import { notifyCenter, NotifyType } from "@/utils/NotifyCenter";
+import { clearSearchHistory } from "@/utils/SearchHistory";
 
 const isLatestVersion = ref(true);
 const feedbackVisible = ref(false);
+const clearingData = ref(false);
 const currentVersion = ref(packageInfo.version);
 const isDownloading = ref(false);
 const downloadPercent = ref(0);
@@ -198,6 +211,40 @@ async function copyMailInfo() {
   logInfo("send copy mail info message");
   await window.electron.ipcRenderer.invoke(IpcType.COPY_MAIL_INFO);
   ElMessage.success(L10n.copy_mail_to_clipboard);
+}
+
+async function clearAllData() {
+  try {
+    await ElMessageBox.confirm(
+      L10n.clear_all_data_confirm,
+      L10n.clear_all_data,
+      {
+        type: "warning",
+        confirmButtonText: L10n.clear_all_data,
+        cancelButtonText: L10n.cancel,
+      }
+    );
+  } catch (error) {
+    return;
+  }
+  clearingData.value = true;
+  try {
+    const response = await window.electron.ipcRenderer.invoke(IpcType.CLEAR_ALL_DATA);
+    const result = JSON.parse(response);
+    if (result.type === "error") {
+      throw new Error(result.error || L10n.clear_all_data_failed);
+    }
+    clearSearchHistory();
+    await updateCurrentCategory();
+    notifyCenter.emit(NotifyType.IMPORT_DATA_SUCCESS);
+    notifyCenter.emit(NotifyType.OVERVIEW_SETTINGS_CHANGED);
+    window.dispatchEvent(new CustomEvent("record-sync-salary-review-reset"));
+    ElMessage.success(L10n.clear_all_data_success);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : L10n.clear_all_data_failed);
+  } finally {
+    clearingData.value = false;
+  }
 }
 
 onMounted(() => {
@@ -420,8 +467,10 @@ onDeactivated(() => {
   color: #b26a00;
 }
 
-.feed-back .back-button {
-  align-self: flex-start;
+.feedback-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-top: 8px;
 }
 

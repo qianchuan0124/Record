@@ -8,11 +8,12 @@ import installExtension, { VUEJS3_DEVTOOLS } from 'electron-devtools-installer'
 const isDevelopment = process.env.NODE_ENV !== 'production'
 import path from 'path'
 import fs from 'fs'
-import { databaseListen, getDatabaseInitError } from "./db/Database";
+import { databaseListen, getDatabaseInitError, whenDatabaseReady } from "./db/Database";
 import { logError, logInfo, logListener } from './utils/Log'
 import { autoUpdateApp } from './utils/AutoUpdater'
 import { settingListener } from './utils/SettingCenter'
 import { cloudSyncListeners } from './utils/CloudSync'
+import { cleanSyncedData } from './utils/DataQuality'
 import { pendingBillsListeners } from './utils/PendingBills'
 import { IpcType } from './models/IpcResponse'
 
@@ -254,6 +255,14 @@ app.on('ready', async () => {
   } else {
     // Windows/Linux 直接移除菜单栏，刷新和开发者工具快捷键由 createWindow 中的开发模式处理
     Menu.setApplicationMenu(null)
+  }
+  // 先完成启动清理，再创建窗口，避免渲染进程读到清理前的分类文件。
+  // 此前只在同步/恢复后执行，未同步的本地脏数据会一直保留。
+  try {
+    await whenDatabaseReady()
+    await cleanSyncedData()
+  } catch (error) {
+    logError('startup data cleanup failed: ' + error)
   }
   createWindow()
   databaseListen()

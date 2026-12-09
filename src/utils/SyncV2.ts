@@ -416,6 +416,102 @@ export function saveCategoryMetaFromList(categories: SyncCategoryDTO[]) {
     saveCategoryMeta(meta);
 }
 
+const INVALID_CATEGORY_PATTERN = /[\uFFFD\uFFFE\uFFFF]/;
+
+function invalidCategoryText(value: unknown): boolean {
+    return INVALID_CATEGORY_PATTERN.test(String(value || ""));
+}
+
+export function cleanInvalidCategoryData(): number {
+    let parsed: any;
+    try {
+        parsed = JSON.parse(fs.readFileSync(customCategoryPath, "utf8"));
+    } catch (error) {
+        return 0;
+    }
+    let removed = 0;
+    let changed = false;
+    const clean = (items: CategoryNode[]): CategoryNode[] => {
+        const result: CategoryNode[] = [];
+        for (const node of items) {
+            if (!node) {
+                continue;
+            }
+            const label = String(node.label || "");
+            const value = String(node && node.value || "");
+            if (invalidCategoryText(value) || (!value && invalidCategoryText(label))) {
+                removed += 1;
+                continue;
+            }
+            const children = Array.isArray(node.children) ? clean(node.children) : undefined;
+            const next = label && invalidCategoryText(label) ? { ...node, label: value } : { ...node };
+            if (next.label !== node.label) {
+                changed = true;
+            }
+            if (children) {
+                next.children = children;
+            }
+            result.push(next);
+        }
+        return result;
+    };
+    const cleanArray = (value: any): CategoryNode[] | null => {
+        if (!Array.isArray(value)) {
+            return null;
+        }
+        const cleaned = clean(value as CategoryNode[]);
+        if (cleaned.length !== value.length || JSON.stringify(cleaned) !== JSON.stringify(value)) {
+            changed = true;
+        }
+        return cleaned;
+    };
+    if (Array.isArray(parsed)) {
+        const cleaned = cleanArray(parsed);
+        if (cleaned) {
+            parsed = cleaned;
+        }
+    } else if (parsed && typeof parsed === "object") {
+        const category = parsed.category;
+        if (category && typeof category === "object") {
+            const custom = cleanArray(category.custom);
+            if (custom) {
+                category.custom = custom;
+            }
+        }
+        const custom = cleanArray(parsed.custom);
+        if (custom) {
+            parsed.custom = custom;
+        }
+        const defaultTree = cleanArray(parsed.defaultTree);
+        if (defaultTree) {
+            parsed.defaultTree = defaultTree;
+        }
+        const defaults = cleanArray(parsed.default);
+        if (defaults) {
+            parsed.default = defaults;
+        }
+    }
+    if (!changed) {
+        return removed;
+    }
+    const temp = `${customCategoryPath}.part`;
+    fs.writeFileSync(temp, JSON.stringify(parsed, null, 2), "utf8");
+    fs.renameSync(temp, customCategoryPath);
+    const meta = readCategoryMeta();
+    let metaChanged = false;
+    for (const key of Object.keys(meta)) {
+        if (invalidCategoryText(key)) {
+            delete meta[key];
+            metaChanged = true;
+        }
+    }
+    if (metaChanged) {
+        saveCategoryMeta(meta);
+    }
+    return removed;
+}
+
+
 function readCategoryNodes(): CategoryNode[] {
     try {
         const parsed = JSON.parse(fs.readFileSync(customCategoryPath, "utf8"));

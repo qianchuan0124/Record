@@ -17,6 +17,8 @@ import { stableBankId, stableBonusId, stableBudgetId, stableCategoryId, stableDe
 export const userDataPath = app.getPath('userData');
 export const dbPath = path.join(userDataPath, "records.db");
 export const customCategoryPath = path.join(userDataPath, "category-custom.json");
+const categoryMetaPath = path.join(userDataPath, "category-sync-meta.json");
+const syncTombstonePath = path.join(userDataPath, "sync-tombstones-v2.json");
 
 logInfo("dbPath: " + dbPath);
 
@@ -577,6 +579,34 @@ async function upgrateDatabase(): Promise<void> {
     }
 }
 
+async function clearAllLocalData(): Promise<void> {
+    await execSql("BEGIN IMMEDIATE");
+    try {
+        for (const item of SYNC_TABLES) {
+            await runDatabase(`DELETE FROM ${item.table}`);
+        }
+        await execSql("COMMIT");
+    } catch (error) {
+        try {
+            await execSql("ROLLBACK");
+        } catch (rollbackError) {
+            logError("clear all data rollback failed: " + rollbackError);
+        }
+        throw error;
+    }
+    clearOverviewSettingsCache();
+    for (const file of [customCategoryPath, categoryMetaPath, syncTombstonePath]) {
+        try {
+            await fs.unlink(file);
+        } catch (error: any) {
+            if (error && error.code !== "ENOENT") {
+                logError("clear all data file failed: " + file + ", " + error);
+            }
+        }
+    }
+    logInfo("all local data cleared");
+}
+
 export function databaseListen() {
     ipcMain.handle(IpcType.TOTAL_AMOUNT_BY_Filter, async (event, filter) => {
         logInfo("fetch total amount by date range");
@@ -1042,6 +1072,16 @@ export function databaseListen() {
             return handleError(error);
         }
     })
+
+    ipcMain.handle(IpcType.CLEAR_ALL_DATA, async () => {
+        try {
+            await clearAllLocalData();
+            return handleResult({ cleared: true });
+        } catch (error: unknown) {
+            logError("Clearing all local data failed:" + error);
+            return handleError(error);
+        }
+    })
 }
 
 // 年度分析支持按收入/支出切换，这里统一收敛入参
@@ -1051,6 +1091,8 @@ function normalizeRecordType(recordType: unknown): "支出" | "收入" {
 
 async function fetchTotalAmountByFilter(filter: string) {
     const { types, categorys, startTime, endTime, keyword } = JSON.parse(filter);
+    const keywordText = String(keyword || "").trim();
+    const hasKeyword = keywordText.length > 0;
     let sql = ` SELECT
                 SUM(CASE WHEN type = '收入' THEN amount ELSE 0 END) AS income,
                 SUM(CASE WHEN type = '支出' THEN amount ELSE 0 END) AS outcome FROM record WHERE isDeleted = 0`;
@@ -1064,16 +1106,16 @@ async function fetchTotalAmountByFilter(filter: string) {
         sql += ` AND subCategory IN (${categorys.map(() => '?').join(',')})`;
         params = params.concat(categorys);
     }
-    if (startTime) {
+    if (!hasKeyword && startTime) {
         sql += " AND date >= ?";
         params.push(new Date(startTime).getTime());
     }
-    if (endTime) {
+    if (!hasKeyword && endTime) {
         sql += " AND date <= ?";
         params.push(new Date(endTime).getTime());
     }
-    if (keyword) {
-        const keywordPattern = `%${keyword}%`;
+    if (hasKeyword) {
+        const keywordPattern = `%${keywordText}%`;
         sql += " AND (remark LIKE ? OR type LIKE ? OR subCategory LIKE ? OR amount LIKE ?)";
         params.push(keywordPattern, keywordPattern, keywordPattern, keywordPattern);
     }
@@ -1093,7 +1135,7 @@ async function fetchTotalAmountByFilter(filter: string) {
     // 工资/年终奖的实际到手计入总览收入；按类别或关键字筛选时不做叠加。
     const includePayroll = (!types || types.length === 0 || types.includes("收入"))
         && (!categorys || categorys.length === 0)
-        && !keyword
+        && !hasKeyword
         && await includePayrollInOverview();
     if (includePayroll) {
         const payrollIncome = await fetchPayrollIncomeInRange(
@@ -1188,6 +1230,8 @@ export async function createRecord(record: Record): Promise<number> {
 
 async function fetchRecordsByFilter(filter: string): Promise<Record[]> {
     const { types, categorys, startTime, endTime, keyword } = JSON.parse(filter);
+    const keywordText = String(keyword || "").trim();
+    const hasKeyword = keywordText.length > 0;
     let sql = "SELECT * FROM record WHERE isDeleted = 0";
     let params: any[] = [];
 
@@ -1199,16 +1243,16 @@ async function fetchRecordsByFilter(filter: string): Promise<Record[]> {
         sql += ` AND subCategory IN (${categorys.map(() => '?').join(',')})`;
         params = params.concat(categorys);
     }
-    if (startTime) {
+    if (!hasKeyword && startTime) {
         sql += " AND date >= ?";
         params.push(new Date(startTime).getTime());
     }
-    if (endTime) {
+    if (!hasKeyword && endTime) {
         sql += " AND date <= ?";
         params.push(new Date(endTime).getTime());
     }
-    if (keyword) {
-        const keywordPattern = `%${keyword}%`;
+    if (hasKeyword) {
+        const keywordPattern = `%${keywordText}%`;
         sql += " AND (remark LIKE ? OR type LIKE ? OR subCategory LIKE ? OR amount LIKE ?)";
         params.push(keywordPattern, keywordPattern, keywordPattern, keywordPattern);
     }
