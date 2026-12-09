@@ -121,6 +121,19 @@ npm run dist:win
 
 产物命名为 `Record-<版本>-<架构>.exe`。安装包背景和 dmg 布局分别由 `packaging/dmg_background.py`、`packaging/dmg_layout.py` 生成。
 
+### 自动发布（GitHub Actions）
+
+仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，可在云端自动完成校验、双端打包并上传到 GitHub Releases，避免本地直传大体积安装包耗时过长：
+
+- **推送版本标签（推荐）**：确认 `package.json` 版本号后，创建并推送 `v*` 标签，Workflow 会自动执行单元测试与 TypeScript 类型检查，并在 `macos-latest` / `windows-latest` 上并行构建安装包，最后自动创建或更新对应的 GitHub Release：
+
+```bash
+git tag v0.0.5
+git push origin v0.0.5
+```
+
+- **手动触发**：也可在 GitHub 仓库的 **Actions → Build and Release → Run workflow** 中按需选择构建平台（`all` / `mac` / `win`）以及是否同步发布 Release。
+
 ## 🗂 数据与同步
 
 ### 本地数据

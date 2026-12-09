@@ -63,7 +63,7 @@ pkill -f "记账清单.app/Contents/MacOS/记账清单" 2>/dev/null || true
 rm -rf "$RELEASE"
 # 清掉历史产物，只保留本次发布包
 rm -rf dist_electron/*.dmg dist_electron/*.zip dist_electron/*.blockmap dist_electron/builder-debug.yml
-npx vue-cli-service electron:build --arm64
+npx vue-cli-service electron:build --arm64 --publish never
 
 if [ ! -d "$APP" ]; then
   echo "构建失败：找不到 $APP" >&2
