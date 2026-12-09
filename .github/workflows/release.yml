@@ -59,8 +59,8 @@ jobs:
     name: Build macOS (arm64 DMG)
     needs: test
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'mac'
-    # scripts/dist-mac.sh 校验 process.arch === arm64，macos-14 为 Apple Silicon 运行器
-    runs-on: macos-14
+    # scripts/dist-mac.sh 校验 process.arch === arm64，macos-15 为 Apple Silicon 运行器
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

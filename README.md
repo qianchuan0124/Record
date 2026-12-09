@@ -125,7 +125,7 @@ npm run dist:win
 
 仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，可在云端自动完成校验、双端打包并上传到 GitHub Releases，避免本地直传大体积安装包耗时过长：
 
-- **推送版本标签（推荐）**：提交当前代码并确认 `package.json` 版本号后，执行下面命令（会自动清理本地/远端同名的旧标签并重新推送 `v<版本>`），Workflow 将自动执行单元测试与 TypeScript 类型检查，并在 `macos-14` / `windows-latest` 上并行构建安装包，最后自动创建或更新对应的 GitHub Release：
+- **推送版本标签（推荐）**：提交当前代码并确认 `package.json` 版本号后，执行下面命令（会自动清理本地/远端同名的旧标签并重新推送 `v<版本>`），Workflow 将自动执行单元测试与 TypeScript 类型检查，并在 `macos-15` / `windows-latest` 上并行构建安装包，最后自动创建或更新对应的 GitHub Release：
 
 ```bash
 npm run release:tag
